@@ -1954,7 +1954,7 @@ class NavigateView extends WatchUi.View {
     // The note chip under the guidance chip: one at a time, most urgent first.
     private function walkNote() as Array? {
         if (_overview) {
-            return ["Full journey · Tap to recenter", C_ROUTE];
+            return ["Full route · Tap to exit", C_ROUTE];
         }
         if (isPanned()) {
             var zTxt = isZoomed() ? (" · " + zoomLabel()) : "";
