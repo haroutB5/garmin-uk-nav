@@ -50,11 +50,16 @@ module SearchFlow {
         return useKeyboard() || (WatchUi has :TextPicker);
     }
 
-    function start(gps as GpsTracker) as Void {
+    // `pick` is set when the search is choosing Home or Work instead of planning a trip.
+    function start(gps as GpsTracker, pick as PickCtx?) as Void {
         var recents = Recents.load();
         if (recents.size() == 0) {
-            openTyping(gps);
+            openTyping(gps, pick);
             return;
+        }
+        if (pick != null) {
+            // The recents menu is one more view above Home.
+            pick.depth += 1;
         }
         var menu = new WatchUi.Menu2({ :title => "Search" });
         menu.addItem(new WatchUi.MenuItem("Type a place", "Station, place, postcode", "new", {}));
@@ -63,17 +68,17 @@ module SearchFlow {
             var sub = r[1].equals(r[0]) ? "Recent" : "Recent · tap to plan";
             menu.addItem(new WatchUi.MenuItem(r[0], sub, "r" + i.toString(), {}));
         }
-        WatchUi.pushView(menu, new SearchMenuDelegate(gps, recents), WatchUi.SLIDE_LEFT);
+        WatchUi.pushView(menu, new SearchMenuDelegate(gps, recents, pick), WatchUi.SLIDE_LEFT);
     }
 
-    function openTyping(gps as GpsTracker) as Void {
+    function openTyping(gps as GpsTracker, pick as PickCtx?) as Void {
         if (useKeyboard()) {
-            var kv = new KeyboardView(gps);
+            var kv = new KeyboardView(gps, pick);
             WatchUi.pushView(kv, new KeyboardDelegate(kv), WatchUi.SLIDE_UP);
         } else if (WatchUi has :TextPicker) {
             // Push our own host view first; it opens the TextPicker and, once the
             // picker has closed, moves on to the route search (see SearchView).
-            var sv = new SearchView(gps);
+            var sv = new SearchView(gps, pick);
             WatchUi.pushView(sv, new SearchViewDelegate(sv), WatchUi.SLIDE_LEFT);
         }
     }
@@ -82,17 +87,19 @@ module SearchFlow {
 class SearchMenuDelegate extends WatchUi.Menu2InputDelegate {
     private var _gps as GpsTracker;
     private var _recents as Array<Array<String>>;
+    private var _pick as PickCtx?;
 
-    function initialize(gps as GpsTracker, recents as Array<Array<String>>) {
+    function initialize(gps as GpsTracker, recents as Array<Array<String>>, pick as PickCtx?) {
         Menu2InputDelegate.initialize();
         _gps = gps;
         _recents = recents;
+        _pick = pick;
     }
 
     function onSelect(item as WatchUi.MenuItem) as Void {
         var id = item.getId() as String;
         if (id.equals("new")) {
-            SearchFlow.openTyping(_gps);
+            SearchFlow.openTyping(_gps, _pick);
             return;
         }
         var i = (id.substring(1, id.length()) as String).toNumber();
@@ -101,6 +108,12 @@ class SearchMenuDelegate extends WatchUi.Menu2InputDelegate {
         }
         var r = _recents[i];
         Recents.add(r[0], r[1]);
+        var pick = _pick;
+        if (pick != null) {
+            var sv = new PlaceSaveView(_gps, pick, r[0], r[1]);
+            WatchUi.pushView(sv, new PlaceSaveDelegate(sv), WatchUi.SLIDE_LEFT);
+            return;
+        }
         var rv = new RoutePickerView(_gps, r[1], r[0], "transit");
         WatchUi.pushView(rv, new RoutePickerViewDelegate(rv), WatchUi.SLIDE_LEFT);
     }
@@ -117,6 +130,7 @@ class KeyboardView extends WatchUi.View {
     const HL_MS = 140;
 
     private var _gps as GpsTracker;
+    private var _pick as PickCtx?;
     private var _w as Number = 454;
     private var _page as Number = KeyLogic.PAGE_ABC;
     private var _keys as Array<Array> = [] as Array<Array>;
@@ -137,9 +151,10 @@ class KeyboardView extends WatchUi.View {
     private var _inFlight as Boolean = false;
     private var _status as String = "";
 
-    function initialize(gps as GpsTracker) {
+    function initialize(gps as GpsTracker, pick as PickCtx?) {
         View.initialize();
         _gps = gps;
+        _pick = pick;
     }
 
     function onLayout(dc as Graphics.Dc) as Void {
@@ -241,6 +256,13 @@ class KeyboardView extends WatchUi.View {
     private function choose(label as String, query as String) as Void {
         stopTimer();
         Recents.add(label, query);
+        var pick = _pick;
+        if (pick != null) {
+            // Choosing Home or Work: save it instead of planning a trip.
+            var sv = new PlaceSaveView(_gps, pick, label, query);
+            WatchUi.switchToView(sv, new PlaceSaveDelegate(sv), WatchUi.SLIDE_LEFT);
+            return;
+        }
         var rv = new RoutePickerView(_gps, query, label, "transit");
         // Replace the keyboard so Back from the results returns to the menu.
         WatchUi.switchToView(rv, new RoutePickerViewDelegate(rv), WatchUi.SLIDE_LEFT);

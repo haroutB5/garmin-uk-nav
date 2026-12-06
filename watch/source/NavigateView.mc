@@ -718,6 +718,21 @@ class NavigateView extends WatchUi.View {
         WatchUi.requestUpdate();
     }
 
+    function isArrived() as Boolean {
+        return _arrived;
+    }
+
+    // "You've arrived": one tap / press ends the trip and leaves the app, instead of
+    // stepping back through Navigate, the journey and the menu. Nothing about the trip
+    // is persisted, so the next launch starts at the menu. GPS is released explicitly
+    // because System.exit() does not run the app's onStop.
+    function exitApp() as Void {
+        _gps.setListener(null);
+        _gps.release();
+        _gps.stop();
+        System.exit();
+    }
+
     // Swipe up / down: skip forward or back a leg (e.g. already on the train).
     function manualLeg(delta as Number) as Void {
         var next = legIndex + delta;
@@ -1773,7 +1788,7 @@ class NavigateView extends WatchUi.View {
         dc.setColor(C_ROUTE, Graphics.COLOR_TRANSPARENT);
         _mq.drawCentered(dc, 9, (_h * 64) / 100, Graphics.FONT_SMALL, to);
         dc.setColor(C_DIM, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx, (_h * 76) / 100, Graphics.FONT_TINY, "at " + _arrivedAt + " · Back to exit", Graphics.TEXT_JUSTIFY_CENTER);
+        dc.drawText(cx, (_h * 76) / 100, Graphics.FONT_TINY, "at " + _arrivedAt + (System.getDeviceSettings().isTouchScreen ? " · Tap to exit" : " · Press to exit"), Graphics.TEXT_JUSTIFY_CENTER);
     }
 
     private function drawPill(dc as Graphics.Dc, slot as Number, cx as Number, cy as Number, text as String, fg as Number, bg as Number) as Void {
@@ -1882,11 +1897,19 @@ class NavigateDelegate extends WatchUi.BehaviorDelegate {
 
     // Tap anywhere: toggle the next-turn preview in the bottom strip.
     function onTap(evt as WatchUi.ClickEvent) as Boolean {
+        if (_view.isArrived()) {
+            _view.exitApp();
+            return true;
+        }
         _view.togglePreview();
         return true;
     }
 
     function onSelect() as Boolean {
+        if (_view.isArrived()) {
+            _view.exitApp();
+            return true;
+        }
         _view.togglePreview();
         return true;
     }

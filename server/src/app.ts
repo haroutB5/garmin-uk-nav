@@ -32,7 +32,7 @@ import {
   clampTileSize,
   renderTripMapTile,
 } from './tiles.js';
-import type { PlanMode, QueuedTripSummary } from './types.js';
+import type { Favourite, PlanMode, QueuedTripSummary } from './types.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
@@ -47,6 +47,23 @@ export interface CreatedApp {
   app: Hono;
   config: ServerConfig;
   store: Store;
+}
+
+/** Fixed favourite ids for the two quick-pick places on the watch's main menu. */
+export const PLACE_SLOTS = ['home', 'work'] as const;
+export type PlaceSlot = (typeof PLACE_SLOTS)[number];
+
+function isPlaceSlot(v: string): v is PlaceSlot {
+  return (PLACE_SLOTS as readonly string[]).includes(v);
+}
+
+/** Splits the stored favourites into Home, Work and everything else. */
+export function splitPlaces(all: Favourite[]): { home: Favourite | null; work: Favourite | null; favs: Favourite[] } {
+  return {
+    home: all.find((f) => f.id === 'home') ?? null,
+    work: all.find((f) => f.id === 'work') ?? null,
+    favs: all.filter((f) => !isPlaceSlot(f.id)),
+  };
 }
 
 function readPublicFile(filename: string): string {
@@ -121,15 +138,16 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
 
   // --- Public health check ---
   app.get('/api/health', (c) => {
-    return c.json({ ok: true, service: 'garmin-uk-nav', version: '0.3.3' });
+    return c.json({ ok: true, service: 'garmin-uk-nav', version: '0.3.4' });
   });
 
   // --- Watch home screen (Budget <= 3 KB) ---
   app.get('/api/home', async (c) => {
-    const [favs, rawQueued] = await Promise.all([
+    const [allFavs, rawQueued] = await Promise.all([
       store.listFavourites(),
       store.getQueuedTrip(),
     ]);
+    const { home, work, favs } = splitPlaces(allFavs);
     // Drop expired queued trips so the watch doesn't show a stale entry that 404s on tap.
     let queued = rawQueued;
     if (queued) {
@@ -139,7 +157,7 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
         await store.clearQueuedTrip().catch(() => {});
       }
     }
-    return c.json(enforceHomeBudget({ favs, queued }));
+    return c.json(enforceHomeBudget({ favs, queued, home, work }));
   });
 
   // --- Nearby stops & live departures (Budget <= 6 KB) ---
@@ -374,29 +392,19 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
     return c.json(res);
   });
 
-  // --- PWA Favourites CRUD ---
-  app.get('/api/favourites', async (c) => {
-    const favs = await store.listFavourites();
-    return c.json({ favs });
-  });
+  // --- Place resolution shared by favourites and Home/Work ---
+  type PlaceBody = { id?: string; n?: string; q?: string; lat?: number; lon?: number; near?: string };
+  type PlaceInput = { n: string; q: string; lat: number; lon: number };
 
-  app.post('/api/favourites', async (c) => {
-    let body: { id?: string; n?: string; q?: string; lat?: number; lon?: number; near?: string };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json({ err: 'invalid_json' }, 400);
-    }
-
-    const n = (body.n ?? '').trim();
-    const q = (body.q ?? '').trim();
+  /** Validates a place body and resolves its coordinates (postcode/place search if lat/lon are absent). */
+  async function resolvePlace(body: PlaceBody): Promise<{ place: PlaceInput } | { err: string }> {
+    const n = (typeof body.n === 'string' ? body.n : '').trim();
+    const q = (typeof body.q === 'string' ? body.q : '').trim();
     if (!n || !q) {
-      return c.json({ err: 'missing_fields' }, 400);
+      return { err: 'missing_fields' };
     }
-
     let lat = typeof body.lat === 'number' && Number.isFinite(body.lat) ? body.lat : NaN;
     let lon = typeof body.lon === 'number' && Number.isFinite(body.lon) ? body.lon : NaN;
-
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
       const parsed = parseLatLon(q);
       if (parsed) {
@@ -407,14 +415,37 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
           tflAppKey: config.tflAppKey,
         });
         if (!geo) {
-          return c.json({ err: 'geocode_failed' }, 400);
+          return { err: 'geocode_failed' };
         }
         lat = geo.lat;
         lon = geo.lon;
       }
     }
+    return { place: { n, q, lat, lon } };
+  }
 
-    const fav = await store.addFavourite({ id: body.id, n, q, lat, lon });
+  // --- PWA Favourites CRUD ---
+  // `favs` leaves out Home and Work (they are in `home` / `work`), so nothing shows twice.
+  app.get('/api/favourites', async (c) => {
+    return c.json(splitPlaces(await store.listFavourites()));
+  });
+
+  app.post('/api/favourites', async (c) => {
+    let body: PlaceBody;
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ err: 'invalid_json' }, 400);
+    }
+    // "home" and "work" belong to /api/places so a favourite can never shadow them.
+    if (typeof body.id === 'string' && isPlaceSlot(body.id.trim().toLowerCase())) {
+      return c.json({ err: 'reserved_id' }, 400);
+    }
+    const r = await resolvePlace(body);
+    if ('err' in r) {
+      return c.json({ err: r.err }, 400);
+    }
+    const fav = await store.addFavourite({ id: body.id, ...r.place });
     return c.json(fav, 201);
   });
 
@@ -425,6 +456,41 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
       return c.json({ err: 'not_found' }, 404);
     }
     return c.json({ ok: true, id });
+  });
+
+  // --- Home and Work: two fixed favourites (ids "home" and "work") ---
+  app.get('/api/places', async (c) => {
+    const { home, work } = splitPlaces(await store.listFavourites());
+    return c.json({ home, work });
+  });
+
+  app.post('/api/places/:slot', async (c) => {
+    const slot = c.req.param('slot');
+    if (!isPlaceSlot(slot)) {
+      return c.json({ err: 'unknown_slot' }, 404);
+    }
+    let body: PlaceBody;
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ err: 'invalid_json' }, 400);
+    }
+    const r = await resolvePlace(body);
+    if ('err' in r) {
+      return c.json({ err: r.err }, 400);
+    }
+    const place = await store.addFavourite({ id: slot, ...r.place });
+    return c.json(place, 200);
+  });
+
+  app.delete('/api/places/:slot', async (c) => {
+    const slot = c.req.param('slot');
+    if (!isPlaceSlot(slot)) {
+      return c.json({ err: 'unknown_slot' }, 404);
+    }
+    // Clearing an empty slot is fine: the watch only needs it to be empty afterwards.
+    await store.deleteFavourite(slot);
+    return c.json({ ok: true, id: slot });
   });
 
   // --- Send-to-Watch Queue ---

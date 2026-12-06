@@ -1,7 +1,7 @@
 <strings>
     <string id="AppName">UK Transit Nav</string>
     <!-- Bumped by release.sh together with the manifest version. -->
-    <string id="AppVersion">0.3.3</string>
+    <string id="AppVersion">0.3.4</string>
     <string id="ApiTokenTitle">Access key</string>
     <string id="ApiTokenPrompt">Paste the UK Nav access key</string>
     <string id="BaseUrlTitle">Server URL (optional)</string>

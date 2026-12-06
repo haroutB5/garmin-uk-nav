@@ -1,5 +1,6 @@
 import Toybox.Graphics;
 import Toybox.Lang;
+import Toybox.Timer;
 import Toybox.WatchUi;
 
 class HomeView extends WatchUi.View {
@@ -7,6 +8,9 @@ class HomeView extends WatchUi.View {
     private var _status as String = "Loading UK Nav...";
     private var _favs as Array<Dictionary> = [] as Array<Dictionary>;
     private var _queued as Dictionary? = null;
+    private var _homePlace as Dictionary? = null;
+    private var _workPlace as Dictionary? = null;
+    private var _reopenTimer as Timer.Timer? = null;
     private var _loaded as Boolean = false;
     private var _menuOpened as Boolean = false;
     private var _visible as Boolean = false;
@@ -67,6 +71,8 @@ class HomeView extends WatchUi.View {
             } else {
                 _favs = [] as Array<Dictionary>;
             }
+            _homePlace = (d["home"] instanceof Dictionary) ? (d["home"] as Dictionary) : null;
+            _workPlace = (d["work"] instanceof Dictionary) ? (d["work"] as Dictionary) : null;
             if (d["queued"] instanceof Dictionary) {
                 _queued = d["queued"] as Dictionary;
             } else {
@@ -79,6 +85,39 @@ class HomeView extends WatchUi.View {
         WatchUi.requestUpdate();
         // Only open the menu if the home screen is still on top; otherwise the
         // late response would stack a second menu over whatever the user opened.
+        if (!_menuOpened && _visible) {
+            openMainMenu();
+        }
+    }
+
+    function getPlace(slot as String) as Dictionary? {
+        return slot.equals(Places.WORK) ? _workPlace : _homePlace;
+    }
+
+    // A place was saved or cleared (null): keep what the menu shows in step.
+    function placeChanged(slot as String, place as Dictionary?) as Void {
+        if (slot.equals(Places.WORK)) {
+            _workPlace = place;
+        } else {
+            _homePlace = place;
+        }
+    }
+
+    // After the save view has popped back to this screen: open the menu again
+    // once the transition has settled (never push from inside a pop).
+    function reopenMenuSoon() as Void {
+        _menuOpened = false;
+        var old = _reopenTimer;
+        if (old != null) {
+            old.stop();
+        }
+        var t = new Timer.Timer();
+        t.start(method(:onReopenTimer), 200, false);
+        _reopenTimer = t;
+    }
+
+    function onReopenTimer() as Void {
+        _reopenTimer = null;
         if (!_menuOpened && _visible) {
             openMainMenu();
         }
@@ -105,6 +144,13 @@ class HomeView extends WatchUi.View {
             menu.addItem(new WatchUi.MenuItem("Phone: " + qTo, qSub, "queued:" + (q["id"] as String), {}));
         }
 
+        // Home and Work: always the first two places, just under a queued phone trip.
+        if (!_needsKey) {
+            var canSearch = SearchFlow.available();
+            menu.addItem(new WatchUi.MenuItem("Home", Places.subtitle(_homePlace, canSearch), "place:home", {}));
+            menu.addItem(new WatchUi.MenuItem("Work", Places.subtitle(_workPlace, canSearch), "place:work", {}));
+        }
+
         var offTrips = OfflineStore.listTrips();
         if (offTrips.size() > 0) {
             menu.addItem(new WatchUi.MenuItem("Offline Trips", offTrips.size().toString() + " downloaded", "offline", {}));
@@ -123,6 +169,10 @@ class HomeView extends WatchUi.View {
             if (SearchFlow.available()) {
                 menu.addItem(new WatchUi.MenuItem("Search Place", "Postcode or station", "search", {}));
             }
+        }
+
+        if (!_needsKey) {
+            menu.addItem(new WatchUi.MenuItem("Home & Work", "Change or clear", "places", {}));
         }
 
         menu.addItem(new WatchUi.MenuItem("Refresh", _status, "refresh", {}));
@@ -224,7 +274,22 @@ class HomeMenuDelegate extends WatchUi.Menu2InputDelegate {
         }
         if (id.equals("search")) {
             // Recents first (if any), then our keyboard or the native TextPicker.
-            SearchFlow.start(_gps);
+            SearchFlow.start(_gps, null);
+            return;
+        }
+        if (id.equals("places")) {
+            PlacesMenu.open(_home, _gps);
+            return;
+        }
+        if (id.find("place:") == 0) {
+            var slot = id.substring(6, id.length()) as String;
+            var place = _home.getPlace(slot);
+            if (place != null) {
+                Places.planTo(_gps, place, slot);
+            } else if (SearchFlow.available()) {
+                // main menu + the search view on top of it
+                SearchFlow.start(_gps, new PickCtx(slot, 2, _home));
+            }
             return;
         }
         if (id.find("queued:") == 0) {

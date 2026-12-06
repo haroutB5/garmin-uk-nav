@@ -33,8 +33,12 @@ export interface QueuedTripSummary {
 }
 
 export interface HomeResponse {
+  /** Favourites other than Home and Work. */
   favs: Favourite[];
   queued: QueuedTripSummary | null;
+  /** The saved Home and Work places (favourites with the fixed ids "home" and "work"). */
+  home: Favourite | null;
+  work: Favourite | null;
 }
 
 export interface Departure {

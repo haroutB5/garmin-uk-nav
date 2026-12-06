@@ -41,6 +41,8 @@ export function enforceHomeBudget(res: HomeResponse): HomeResponse {
           sum: trunc(res.queued.sum, 40),
         }
       : null,
+    home: res.home ? { ...res.home, n: trunc(res.home.n, 24), q: trunc(res.home.q, 32) } : null,
+    work: res.work ? { ...res.work, n: trunc(res.work.n, 24), q: trunc(res.work.q, 32) } : null,
   };
 
   while (jsonByteLength(out) > BYTE_BUDGETS.home && out.favs.length > 0) {
