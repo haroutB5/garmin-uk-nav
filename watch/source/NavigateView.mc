@@ -46,6 +46,13 @@ class NavigateView extends WatchUi.View {
     private var _offSince as Number = -1;
     private var _frameHdg as Float = 0.0f;
     private var _userHdg as Float = 0.0f;
+    // Turn around prompt and "destination close behind" note (0.3.5)
+    private var _ta as TurnAround = new TurnAround();
+    private var _dh as DestHint = new DestHint();
+    private var _sampleFixMs as Number = -1;
+    private var _dhDist as Float = 0.0f;
+    private var _dhLat as Double = 0.0d;
+    private var _dhLon as Double = 0.0d;
 
     // Transit leg
     private var _stops as Array = [] as Array;
@@ -322,6 +329,8 @@ class NavigateView extends WatchUi.View {
         _distToTurn = -1.0f;
         _offSince = -1;
         _offMsg = "";
+        // A new leg or a rerouted one: the route ahead may start behind him.
+        _ta.reset(true);
         _stopPath = null;
         _stopAlong = [] as Array<Float>;
         _stops = [] as Array;
@@ -554,13 +563,20 @@ class NavigateView extends WatchUi.View {
             return;
         }
 
-        // Heading-up frame: follow the route when on it (steadier than GPS course at walking pace).
+        // Turn around / destination behind: once per GPS fix (update() also runs on the 1 s tick).
         var gpsHdg = _gps.headingDeg();
+        if (_gps.lastFixMs != _sampleFixMs) {
+            _sampleFixMs = _gps.lastFixMs;
+            sampleDirection(path, xy, gpsHdg);
+        }
+
+        // Heading-up frame: follow the route when on it (steadier than GPS course at walking pace).
         var moving = _gps.speed > 0.6f;
         if (_perp < 25.0f) {
             // On the route: snap to it (GPS course at walking pace is noisy).
             _frameHdg = path.bearingAt(_seg);
-            _userHdg = _frameHdg;
+            // Walking the wrong way: the arrow shows where he is really heading.
+            _userHdg = (_ta.active && moving) ? gpsHdg : _frameHdg;
         } else {
             if (moving) {
                 _frameHdg = gpsHdg;
@@ -594,6 +610,39 @@ class NavigateView extends WatchUi.View {
 
         checkCorridorEdge(now);
         maybeFetchTile(now, _gps.lat, _gps.lon);
+    }
+
+    // One GPS fix: is he walking away from the route ahead (prompt), and is the
+    // destination close behind him while the route goes round (note)?
+    private function sampleDirection(path as NavPath, xy as Array<Float>, courseDeg as Float) as Void {
+        var moving = _gps.speed > NavLogic.TA_MOVING_MPS;
+        var aim = path.aimFrom(xy[0], xy[1], _along, NavLogic.TA_LOOKAHEAD_M);
+        var decidable = aim[1] >= NavLogic.TA_MIN_AIM_M && (path.total - _along) > NavLogic.TA_END_M;
+        var ev = _ta.onFix(xy[0], xy[1], _along, NavLogic.offDeg(courseDeg, aim[0]), moving, decidable);
+        if (ev == NavLogic.EV_SHOW) {
+            _showPreview = false;
+            alert(3);
+            Perf.ev("turn around");
+        } else if (ev == NavLogic.EV_CLEAR) {
+            Perf.ev("turn around clear");
+        }
+
+        // Only on the trip's last leg: its end is the destination.
+        var end = _legEnd;
+        if (end == null || legIndex != _legs.size() - 1) {
+            return;
+        }
+        var straight = GeoMath.haversineMeters(_gps.lat, _gps.lon, end[0], end[1]);
+        var brg = NavLogic.bearingDeg(_gps.lat, _gps.lon, end[0], end[1]);
+        var left = path.total - _along;
+        var dev = _dh.onFix(straight, NavLogic.offDeg(courseDeg, brg), left, moving);
+        _dhDist = straight;
+        _dhLat = end[0];
+        _dhLon = end[1];
+        if (dev == NavLogic.EV_SHOW) {
+            alert(6);
+            Perf.ev("dest behind " + straight.toNumber());
+        }
     }
 
     private function updateTransit(now as Number, fix as Boolean) as Void {
@@ -768,8 +817,15 @@ class NavigateView extends WatchUi.View {
     // Alerts
     // ------------------------------------------------------------------
 
-    // 1: ~100 m, 2: ~25 m, 3: at the turn, 4: strong (stop / leg change), 5: arrival
+    // 1: ~100 m, 2: ~25 m, 3: at the turn (and "Turn around"), 4: strong (stop / leg change),
+    // 5: arrival, 6: one soft tap and no tone (information: destination close behind)
     private function alert(kind as Number) as Void {
+        if (kind == 6) {
+            if (Attention has :vibrate) {
+                Attention.vibrate([new Attention.VibeProfile(40, 120)] as Array<Attention.VibeProfile>);
+            }
+            return;
+        }
         var vibes = [new Attention.VibeProfile(60, 150)] as Array<Attention.VibeProfile>;
         var tone = Attention.TONE_ALERT_LO;
         if (kind == 2) {
@@ -1416,6 +1472,10 @@ class NavigateView extends WatchUi.View {
         if (!fix) {
             return ["Waiting for GPS", C_WARN];
         }
+        // Destination close behind (0.3.5): information, above the map notes.
+        if (_dh.shown) {
+            return [legTo(), C_DIM, NavLogic.formatTurnDist(_dhDist)];
+        }
         var note = mapNote();
         if (note != null) {
             return [note, C_DIM];
@@ -1475,10 +1535,18 @@ class NavigateView extends WatchUi.View {
         }
         var kind = NavLogic.arrowFor(typ, mod);
         var backMode = _rerouteOffline && _backDist > 0.0f && !_rerouting;
+        // Turn around (0.3.5): a U-turn arrow and the words instead of the distance.
+        var turnAround = _ta.active && !_rerouting && !backMode && _gps.hasGoodFix(System.getTimer());
+        if (turnAround) {
+            kind = NavLogic.ARROW_UTURN;
+            mod = "u";
+        }
 
         var distText = "--";
         if (_rerouting) {
             distText = "...";
+        } else if (turnAround) {
+            distText = "Turn around";
         } else if (backMode) {
             distText = NavLogic.formatTurnDist(_backDist);
         } else if (_distToTurn >= 0.0f && _gps.hasGoodFix(System.getTimer())) {
@@ -1489,12 +1557,21 @@ class NavigateView extends WatchUi.View {
         var iconS = (_chipH * 34) / 100;
         var gap = 12;
         var cw = iconS * 2 + gap + tw + 36;
+        if (turnAround) {
+            // Keep the words inside the round screen at the chip's top edge.
+            var chord = _mq.chordBounds(dc, _chipCy - _chipH / 2, _chipH);
+            if (cw > chord[1] - chord[0] - 8) {
+                font = Graphics.FONT_SMALL;
+                tw = dc.getTextWidthInPixels(distText, font);
+                cw = iconS * 2 + gap + tw + 36;
+            }
+        }
         var x0 = _w / 2 - cw / 2;
         var y0 = _chipCy - _chipH / 2;
         dc.setColor(C_BANNER, Graphics.COLOR_TRANSPARENT);
         dc.fillRoundedRectangle(x0, y0, cw, _chipH, _chipH / 2);
         dc.setPenWidth(2);
-        dc.setColor(backMode || _rerouting ? C_WARN : C_ROUTE, Graphics.COLOR_TRANSPARENT);
+        dc.setColor(backMode || _rerouting || turnAround ? C_WARN : C_ROUTE, Graphics.COLOR_TRANSPARENT);
         dc.drawRoundedRectangle(x0, y0, cw, _chipH, _chipH / 2);
         dc.setPenWidth(1);
         var iconCx = x0 + 18 + iconS;
@@ -1510,8 +1587,55 @@ class NavigateView extends WatchUi.View {
 
         var note = walkNote();
         if (note != null && !(_flash.length() > 0 && System.getTimer() < _flashUntil)) {
-            drawPill(dc, 8, _w / 2, _noteCy, note[0] as String, note[1] as Number, C_BANNER);
+            if (note.size() > 2) {
+                drawBehindPill(dc, note[0] as String, note[2] as String);
+            } else {
+                drawPill(dc, 8, _w / 2, _noteCy, note[0] as String, note[1] as Number, C_BANNER);
+            }
         }
+    }
+
+    // Destination close behind (0.3.5): a two-line note, the destination's name over
+    // "120 m behind you", with a small arrow pointing at it on the map. (One line
+    // can't hold both on a watch: the name scrolls if even it is too wide.)
+    private function drawBehindPill(dc as Graphics.Dc, name as String, dist as String) as Void {
+        var font = Graphics.FONT_XTINY;
+        var fh = dc.getFontHeight(font);
+        var top = _noteCy - (fh + 8) / 2;
+        var ph = fh * 2 + 6;
+        var chord = _mq.chordBounds(dc, top, ph);
+        var icon = fh;
+        var line2 = dist + " behind you";
+        var tw = dc.getTextWidthInPixels(name, font);
+        var w2 = dc.getTextWidthInPixels(line2, font);
+        if (w2 > tw) { tw = w2; }
+        var maxText = chord[1] - chord[0] - 24 - icon - 10;
+        if (tw > maxText) { tw = maxText; }
+        var pw = tw + icon + 10 + 24;
+        var x0 = _w / 2 - pw / 2;
+        var cy = top + ph / 2;
+        dc.setColor(C_BANNER, Graphics.COLOR_TRANSPARENT);
+        dc.fillRoundedRectangle(x0, top, pw, ph, 18);
+        dc.setPenWidth(1);
+        dc.setColor(C_DIM, Graphics.COLOR_TRANSPARENT);
+        dc.drawRoundedRectangle(x0, top, pw, ph, 18);
+        // Arrow toward the destination, in the map's frame.
+        var rel = NavLogic.bearingDeg(_gps.lat, _gps.lon, _dhLat, _dhLon) - _drawHdg;
+        var ix = x0 + 12 + icon / 2;
+        var a = rel * Math.PI / 180.0f;
+        var dx = Math.sin(a).toFloat();
+        var dy = -Math.cos(a).toFloat();
+        var hl = icon / 2;
+        dc.setColor(C_ROUTE, Graphics.COLOR_TRANSPARENT);
+        dc.setPenWidth(4);
+        dc.drawLine(ix - (dx * hl * 0.8f).toNumber(), cy - (dy * hl * 0.8f).toNumber(), ix + (dx * hl * 0.3f).toNumber(), cy + (dy * hl * 0.3f).toNumber());
+        dc.setPenWidth(1);
+        drawHead(dc, ix + (dx * hl * 0.2f).toNumber(), cy + (dy * hl * 0.2f).toNumber(), rel.toNumber(), icon * 3 / 4);
+        var tx = x0 + 12 + icon + 10;
+        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+        _mq.drawInBox(dc, 8, tx, top + 3, tw, font, name, Graphics.TEXT_JUSTIFY_LEFT, tx);
+        dc.setColor(C_ROUTE, Graphics.COLOR_TRANSPARENT);
+        _mq.drawInBox(dc, 20, tx, top + 3 + fh, tw, font, line2, Graphics.TEXT_JUSTIFY_LEFT, tx);
     }
 
     // "Oxford Circus, then Victoria line" when the walk ends at a station.
