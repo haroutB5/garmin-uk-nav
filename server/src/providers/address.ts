@@ -2,7 +2,7 @@ import { readMvtLayer } from '../mvt.js';
 import { haversineMeters, round5 } from '../geo.js';
 import type { Coord } from '../types.js';
 import { normalizePlaceName } from './geocode.js';
-import { isCategoryQuery, searchLocalTilePois } from './localPoi.js';
+import { isCategoryQuery, isTrustedTileTemplate, searchLocalTilePois } from './localPoi.js';
 import {
   looksLikePostcodePrefix,
   suggestPostcodes,
@@ -20,7 +20,7 @@ export interface WebSuggestion extends Suggestion {
   full?: string;
 }
 
-const UA = 'garmin-uk-nav/0.3.6 (self-hosted UK transit watch backend)';
+const UA = 'garmin-uk-nav/0.4.1 (https://github.com/haroutB5/garmin-uk-nav)';
 const FULL_POSTCODE_RE = /^([A-Z]{1,2}\d[A-Z\d]?)\s*(\d[A-Z]{2})$/i;
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const CACHE_MAX = 200;
@@ -159,7 +159,8 @@ async function getOpenFreeMapTemplate(fetchImpl: typeof fetch): Promise<string |
         });
         if (!res.ok) return null;
         const json = (await res.json()) as { tiles?: string[] };
-        return json.tiles?.[0] ?? null;
+        const tpl = json.tiles?.[0];
+        return isTrustedTileTemplate(tpl) ? tpl : null;
       } catch {
         return null;
       }
@@ -445,7 +446,7 @@ export async function lookupPostcodeAddressesUK(
   const hit = postcodeAddrCache.get(postcode);
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.val;
 
-  // 1. Optional Royal Mail PAF API key if configured on Vercel
+  // 1. Optional Royal Mail PAF lookup, only when IDEAL_POSTCODES_API_KEY / GETADDRESS_API_KEY is set
   if (options.idealPostcodesApiKey) {
     const paf = await lookupIdealPostcodes(postcode, options.idealPostcodesApiKey, fetchImpl);
     if (paf && paf.length > 0) {

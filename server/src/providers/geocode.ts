@@ -355,7 +355,14 @@ export async function geocodeUK(
     const station = tflNear.find((t) => {
       if (!isStationMatch(t.match)) return false;
       const sn = normalizePlaceName(cleanStopName(t.match.name));
-      return sn === normQ || sn.startsWith(normQ) || normQ.startsWith(sn);
+      // Whole-word containment keeps "Victoria" -> "Manchester Victoria" working
+      // without letting "lidl" pick "Lidlington".
+      return (
+        sn === normQ ||
+        sn.startsWith(normQ) ||
+        normQ.startsWith(sn) ||
+        ` ${sn} `.includes(` ${normQ} `)
+      );
     });
     if (station) {
       return place(station.coord, cleanStopName(station.match.name) || query);

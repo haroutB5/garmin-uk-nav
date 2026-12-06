@@ -2,7 +2,7 @@ import { haversineMeters, round5 } from '../geo.js';
 import { readMvtLayer } from '../mvt.js';
 import type { Coord } from '../types.js';
 
-const UA = 'garmin-uk-nav/0.3.11 (self-hosted UK transit watch backend)';
+const UA = 'garmin-uk-nav/0.4.1 (https://github.com/haroutB5/garmin-uk-nav)';
 const CACHE_TTL_MS = 15 * 60 * 1000;
 const TILE_CACHE_MAX = 90;
 
@@ -33,6 +33,20 @@ interface CachedTilePoi {
 const tileCache = new Map<string, { at: number; pois: CachedTilePoi[] }>();
 let tileTemplatePromise: Promise<string | null> | null = null;
 
+/**
+ * The tile URL comes from OpenFreeMap's TileJSON; only follow it if it stays on
+ * https://*.openfreemap.org, so a bad TileJSON can't send map lookups elsewhere.
+ */
+export function isTrustedTileTemplate(tpl: unknown): tpl is string {
+  if (typeof tpl !== 'string' || !tpl.includes('{z}')) return false;
+  try {
+    const u = new URL(tpl.replace(/\{[zxy]\}/g, '0'));
+    return u.protocol === 'https:' && (u.hostname === 'openfreemap.org' || u.hostname.endsWith('.openfreemap.org'));
+  } catch {
+    return false;
+  }
+}
+
 async function getOpenFreeMapTemplate(fetchImpl: typeof fetch): Promise<string | null> {
   if (!tileTemplatePromise) {
     tileTemplatePromise = (async () => {
@@ -43,7 +57,8 @@ async function getOpenFreeMapTemplate(fetchImpl: typeof fetch): Promise<string |
         });
         if (!res.ok) return null;
         const json = (await res.json()) as { tiles?: string[] };
-        return json.tiles?.[0] ?? null;
+        const tpl = json.tiles?.[0];
+        return isTrustedTileTemplate(tpl) ? tpl : null;
       } catch {
         return null;
       }

@@ -747,7 +747,7 @@
         <img src="/icon.svg" alt="" width="30" height="30" />
         <div>
           <h1>Garmin UK Nav</h1>
-          <small>Send to Watch • <span id="appVer">v0.3.11</span></small>
+          <small>Send to Watch • <span id="appVer">v0.4.1</span></small>
         </div>
       </div>
       <button type="button" class="icon-btn" id="toggleKeyBtn">API Key</button>
@@ -1795,9 +1795,15 @@
           const link = document.createElement('link');
           link.rel = 'stylesheet';
           link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+          // Pinned with Subresource Integrity (Leaflet's published 1.9.4 hashes).
+          link.integrity = 'sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=';
+          link.crossOrigin = 'anonymous';
           document.head.appendChild(link);
           const sc = document.createElement('script');
           sc.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+          sc.integrity = 'sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=';
+          sc.crossOrigin = 'anonymous';
+          sc.referrerPolicy = 'no-referrer';
           sc.onload = () => resolve(window.L);
           sc.onerror = () => reject(new Error('Could not load map library.'));
           document.head.appendChild(sc);
@@ -1859,9 +1865,10 @@
         try {
           const L = await loadLeaflet();
           if (!pinMap) {
-            pinMap = L.map('pinMap', { zoomControl: true, attributionControl: false }).setView([initLat, initLon], 15);
+            pinMap = L.map('pinMap', { zoomControl: true, attributionControl: true }).setView([initLat, initLon], 15);
             L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
               maxZoom: 19,
+              attribution: '&copy; OpenStreetMap contributors',
             }).addTo(pinMap);
             pinMap.on('moveend', scheduleMapReverse);
             pinMap.on('click', (ev) => {

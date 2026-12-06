@@ -410,7 +410,7 @@ export interface CorridorDeps {
   fetchImpl?: typeof fetch;
 }
 
-const UA = 'garmin-uk-nav/0.3.3 (https://github.com/haroutB5/garmin-uk-nav)';
+const UA = 'garmin-uk-nav/0.4.1 (https://github.com/haroutB5/garmin-uk-nav)';
 const DEFAULT_TILEJSON = 'https://tiles.openfreemap.org/planet';
 let tileTemplate: { url: string; at: number } | null = null;
 const srcCache = new Map<string, Promise<Source | null>>();
