@@ -242,3 +242,171 @@ function testMapOfflineRule(logger as Test.Logger) as Boolean {
     Test.assertEqual(NavLogic.tileRetryMs(7), 15000);
     return true;
 }
+
+// --- Turn around and destination behind (0.3.5) ---
+
+// Feed one fix at (x, y) on the test path with course `course`, like the view does.
+(:test)
+class TaFeed {
+static function fix(ta as TurnAround, path as NavPath, x as Float, y as Float, course as Float, speed as Float) as Number {
+    path.project(x, y, path.lastSeg);
+    var along = path.lastAlong;
+    var aim = path.aimFrom(x, y, along, NavLogic.TA_LOOKAHEAD_M);
+    var decidable = aim[1] >= NavLogic.TA_MIN_AIM_M && (path.total - along) > NavLogic.TA_END_M;
+    return ta.onFix(x, y, along, NavLogic.offDeg(course, aim[0]), speed > NavLogic.TA_MOVING_MPS, decidable);
+}
+}
+
+(:test)
+function testAimFrom(logger as Test.Logger) as Boolean {
+    var p = NavTestUtil.path();
+    // On the northbound part at 100 m: the point 25 m ahead is due north, 25 m away.
+    var a = p.aimFrom(0.0f, 100.0f, 100.0f, 25.0f);
+    Test.assert(NavTestUtil.near(a[0], 0.0f, 0.5f) || NavTestUtil.near(a[0], 360.0f, 0.5f));
+    Test.assert(NavTestUtil.near(a[1], 25.0f, 0.5f));
+    // Just before the corner (290 m): the point ahead is round the corner, north-east.
+    var b = p.aimFrom(0.0f, 290.0f, 290.0f, 25.0f);
+    Test.assert(b[0] > 45.0f && b[0] < 90.0f);
+    // Clamped at the end of the route.
+    var c = p.aimFrom(190.0f, 300.0f, 490.0f, 25.0f);
+    Test.assert(NavTestUtil.near(c[1], 10.0f, 0.5f));
+    Test.assert(NavTestUtil.near(NavLogic.offDeg(10.0f, 190.0f), 180.0f, 0.01f));
+    Test.assert(NavTestUtil.near(NavLogic.offDeg(350.0f, 20.0f), 30.0f, 0.01f));
+    return true;
+}
+
+(:test)
+function testTurnAroundRightWayNeverShows(logger as Test.Logger) as Boolean {
+    var p = NavTestUtil.path();
+    var ta = new TurnAround();
+    // North up the first street, round the corner, east to near the end; 1.4 m/s fixes.
+    for (var y = 0.0f; y <= 300.0f; y += 1.4f) {
+        Test.assertEqual(TaFeed.fix(ta, p, 0.0f, y, 0.0f, 1.4f), NavLogic.EV_NONE);
+    }
+    for (var x = 0.0f; x <= 175.0f; x += 1.4f) {
+        Test.assertEqual(TaFeed.fix(ta, p, x, 300.0f, 90.0f, 1.4f), NavLogic.EV_NONE);
+    }
+    Test.assert(!ta.active);
+    return true;
+}
+
+(:test)
+function testTurnAroundSustainedWrongWay(logger as Test.Logger) as Boolean {
+    var p = NavTestUtil.path();
+    var ta = new TurnAround();
+    // 40 m the right way ends the early window.
+    for (var y = 60.0f; y <= 100.0f; y += 1.4f) {
+        TaFeed.fix(ta, p, 0.0f, y, 0.0f, 1.4f);
+    }
+    Test.assert(!ta.early);
+    // Then back south: the prompt needs >= 3 fixes covering >= 20 m.
+    var shownAt = -1.0f;
+    var y2 = 100.0f;
+    for (var i = 0; i < 30 && shownAt < 0.0f; i++) {
+        y2 -= 1.4f;
+        if (TaFeed.fix(ta, p, 0.0f, y2, 180.0f, 1.4f) == NavLogic.EV_SHOW) {
+            shownAt = y2;
+        }
+    }
+    Test.assert(ta.active);
+    var walked = 100.0f - shownAt;
+    Test.assert(walked >= 20.0f && walked <= 24.0f);
+    // Standing still: holds the prompt, whatever the (stale) course says.
+    Test.assertEqual(TaFeed.fix(ta, p, 0.0f, shownAt, 0.0f, 0.1f), NavLogic.EV_NONE);
+    Test.assert(ta.active);
+    // Turns back north: one fix is not enough (hysteresis), the second clears it.
+    Test.assertEqual(TaFeed.fix(ta, p, 0.0f, shownAt + 1.4f, 0.0f, 1.4f), NavLogic.EV_NONE);
+    Test.assertEqual(TaFeed.fix(ta, p, 0.0f, shownAt + 2.8f, 0.0f, 1.4f), NavLogic.EV_CLEAR);
+    Test.assert(!ta.active);
+    return true;
+}
+
+(:test)
+function testTurnAroundEarly(logger as Test.Logger) as Boolean {
+    var p = NavTestUtil.path();
+    var ta = new TurnAround();
+    ta.reset(true);
+    // At Start (or after a reroute) walking straight off the wrong way: after ~5 m.
+    Test.assertEqual(TaFeed.fix(ta, p, 0.0f, 40.0f, 180.0f, 1.4f), NavLogic.EV_NONE);
+    Test.assertEqual(TaFeed.fix(ta, p, 0.0f, 37.0f, 180.0f, 1.4f), NavLogic.EV_NONE);
+    Test.assertEqual(TaFeed.fix(ta, p, 0.0f, 34.0f, 180.0f, 1.4f), NavLogic.EV_SHOW);
+    // Standing still at Start never decides anything.
+    var ta2 = new TurnAround();
+    for (var i = 0; i < 10; i++) {
+        Test.assertEqual(TaFeed.fix(ta2, p, 0.0f, 40.0f, 180.0f, 0.2f), NavLogic.EV_NONE);
+    }
+    Test.assert(!ta2.active);
+    return true;
+}
+
+(:test)
+function testTurnAroundJitterDoesNotFlicker(logger as Test.Logger) as Boolean {
+    var p = NavTestUtil.path();
+    var ta = new TurnAround();
+    ta.reset(false);
+    // Course flipping between "away" and "along" every fix: a stretch never builds.
+    var y = 100.0f;
+    for (var i = 0; i < 40; i++) {
+        var away = (i % 2) == 0;
+        y += away ? -1.4f : 1.4f;
+        Test.assertEqual(TaFeed.fix(ta, p, 0.0f, y, away ? 180.0f : 0.0f, 1.4f), NavLogic.EV_NONE);
+    }
+    Test.assert(!ta.active);
+    // Course 90 deg off (crossing, between the thresholds) neither shows nor builds.
+    // (a few metres only: further out the route ahead really is behind him)
+    for (var j = 0; j < 6; j++) {
+        Test.assertEqual(TaFeed.fix(ta, p, 2.0f * j, 100.0f, 90.0f, 1.4f), NavLogic.EV_NONE);
+    }
+    Test.assert(!ta.active);
+    return true;
+}
+
+(:test)
+function testTurnAroundSharpTurnApproach(logger as Test.Logger) as Boolean {
+    // A route that turns back sharply (160 deg) at 100 m: just before the turn the
+    // point ahead is behind him, but he is making progress, so no prompt.
+    var lat0 = 51.5150d;
+    var lon0 = -0.1420d;
+    var kx = 111320.0d * Math.cos(lat0 * Math.PI / 180.0d);
+    var p = new NavPath([
+        [lat0, lon0] as Array<Double>,
+        [lat0 + 100.0d / 111320.0d, lon0] as Array<Double>,
+        [lat0 + 100.0d / 111320.0d - 94.0d / 111320.0d, lon0 + 34.0d / kx] as Array<Double>
+    ] as Array<Array<Double>>);
+    var ta = new TurnAround();
+    ta.reset(false);
+    for (var y = 60.0f; y <= 100.0f; y += 1.4f) {
+        Test.assertEqual(TaFeed.fix(ta, p, 0.0f, y, 0.0f, 1.4f), NavLogic.EV_NONE);
+    }
+    Test.assert(!ta.active);
+    return true;
+}
+
+(:test)
+function testDestBehind(logger as Test.Logger) as Boolean {
+    // 120 m straight, behind, 480 m by the route: yes.
+    Test.assert(NavLogic.destBehind(120.0f, 170.0f, 480.0f));
+    // Ahead, too far, or the route is about as short as the straight line: no.
+    Test.assert(!NavLogic.destBehind(120.0f, 100.0f, 480.0f));
+    Test.assert(!NavLogic.destBehind(160.0f, 170.0f, 480.0f));
+    Test.assert(!NavLogic.destBehind(120.0f, 170.0f, 230.0f));
+
+    var dh = new DestHint();
+    // Standing still: nothing.
+    Test.assertEqual(dh.onFix(120.0f, 170.0f, 480.0f, false), NavLogic.EV_NONE);
+    // Walking away along the loop: shows once.
+    Test.assertEqual(dh.onFix(120.0f, 170.0f, 480.0f, true), NavLogic.EV_SHOW);
+    Test.assert(dh.shown);
+    Test.assertEqual(dh.onFix(125.0f, 175.0f, 470.0f, true), NavLogic.EV_NONE);
+    // Turns towards it: hidden...
+    Test.assertEqual(dh.onFix(125.0f, 40.0f, 468.0f, true), NavLogic.EV_CLEAR);
+    // ...and not shown again on this approach.
+    Test.assertEqual(dh.onFix(126.0f, 170.0f, 466.0f, true), NavLogic.EV_NONE);
+    Test.assert(!dh.shown);
+    // After going well away (> 250 m) a new approach may show it again.
+    Test.assertEqual(dh.onFix(260.0f, 170.0f, 300.0f, true), NavLogic.EV_NONE);
+    Test.assertEqual(dh.onFix(140.0f, 170.0f, 300.0f, true), NavLogic.EV_SHOW);
+    // Following the route round, the detour shrinks: hidden.
+    Test.assertEqual(dh.onFix(100.0f, 170.0f, 150.0f, true), NavLogic.EV_CLEAR);
+    return true;
+}

@@ -43,6 +43,40 @@ module NavLogic {
     const ALERT_NEAR_M = 25.0f;
     const ALERT_NOW_M = 10.0f;
 
+    // --- Turn around (0.3.5) ---
+    // He is walking away from the route ahead: the route point TA_LOOKAHEAD_M
+    // ahead of him is more than TA_ON_DEG off his GPS course, for a sustained
+    // stretch. It clears once that point is within TA_OFF_DEG of his course
+    // (the gap between 120 and 60 is the hysteresis).
+    const TA_LOOKAHEAD_M = 25.0f;  // aim at the route this far ahead of him
+    const TA_MIN_AIM_M = 8.0f;     // aim point nearer than this: its bearing is noise, no decision
+    const TA_END_M = 20.0f;        // no decision in the last 20 m of a leg (arrival takes over)
+    const TA_ON_DEG = 120.0f;      // aim point more than this off his course: walking away
+    const TA_OFF_DEG = 60.0f;      // ...less than this: heading along the route
+    const TA_MOVING_MPS = 0.7f;    // GPS course is only used above this speed; standing still holds the state
+    const TA_FIXES = 3;            // mid-route: at least this many wrong-way fixes in a row...
+    const TA_DIST_M = 20.0f;       // ...covering at least this far
+    const TA_EARLY_FIXES = 2;      // at Start / right after a reroute: sooner...
+    const TA_EARLY_DIST_M = 5.0f;  // ...after a few metres
+    const TA_EARLY_END_M = 30.0f;  // the early window ends after this far walked the right way
+    const TA_PROGRESS_M = 6.0f;    // gaining this much along the route during a stretch cancels it (sharp turns)
+    const TA_CLEAR_FIXES = 2;      // fixes heading along the route before the prompt clears
+
+    // Results of TurnAround.onFix / DestHint.onFix
+    const EV_NONE = 0;
+    const EV_SHOW = 1;
+    const EV_CLEAR = 2;
+
+    // --- Destination close behind (0.3.5, information only) ---
+    // The map may have no path that way (an OSM gap), so this never changes the
+    // route or the guidance chip: it is a note, shown once per approach.
+    const DB_NEAR_M = 150.0f;      // straight line to the destination under this...
+    const DB_BEHIND_DEG = 120.0f;  // ...and it is more than this off his course...
+    const DB_DETOUR = 2.0f;        // ...and the route left is more than this times the straight line
+    const DB_HIDE_DEG = 90.0f;     // hide once it is less than this off his course
+    const DB_HIDE_M = 170.0f;      // ...or he is further than this
+    const DB_RESET_M = 250.0f;     // further than this: the next approach may show it again
+
     // Decode the server's delta-encoded polyline ([lat0e5, lon0e5, dLat, dLon, ...]).
     function decodePoly(flat as Array) as Array<Array<Double>> {
         var out = [] as Array<Array<Double>>;
@@ -292,6 +326,17 @@ module NavLogic {
     function isOffRoute(offSince as Number, nowMs as Number) as Boolean {
         return offSince >= 0 && (nowMs - offSince) >= OFF_ROUTE_MS;
     }
+
+    // The destination is close in a straight line, behind him, and the route
+    // goes a long way round to reach it (0.3.5).
+    function destBehind(straightM as Float, offDeg as Float, routeLeftM as Float) as Boolean {
+        return straightM < DB_NEAR_M && offDeg > DB_BEHIND_DEG && routeLeftM > DB_DETOUR * straightM;
+    }
+
+    // Absolute angle (0..180) between a course and a bearing.
+    function offDeg(courseDeg as Float, bearingDeg as Float) as Float {
+        return absF(headingDelta(courseDeg, bearingDeg));
+    }
 }
 
 // A leg's route in local metres, with projection of positions onto it.
@@ -409,9 +454,18 @@ class NavPath {
 
     // [lat, lon] of the point `along` metres along the route.
     function pointAt(along as Float) as Array<Double> {
+        if (xs.size() == 0) {
+            return [lat0, lon0] as Array<Double>;
+        }
+        var xy = xyAt(along);
+        return [lat0 + (xy[1] / NavLogic.M_PER_DEG_LAT).toDouble(), lon0 + (xy[0] / kx).toDouble()] as Array<Double>;
+    }
+
+    // [x, y] (local metres) of the point `along` metres along the route.
+    function xyAt(along as Float) as Array<Float> {
         var n = xs.size();
         if (n == 0) {
-            return [lat0, lon0] as Array<Double>;
+            return [0.0f, 0.0f] as Array<Float>;
         }
         var i = 1;
         while (i < n - 1 && cum[i] < along) {
@@ -427,7 +481,20 @@ class NavPath {
             x = xs[i - 1] + t * (xs[i] - xs[i - 1]);
             y = ys[i - 1] + t * (ys[i] - ys[i - 1]);
         }
-        return [lat0 + (y / NavLogic.M_PER_DEG_LAT).toDouble(), lon0 + (x / kx).toDouble()] as Array<Double>;
+        return [x, y] as Array<Float>;
+    }
+
+    // Turn around (0.3.5): [bearing (deg from north), distance (m)] from (x, y)
+    // to the route point `ahead` metres past `along` (clamped to the route's end).
+    function aimFrom(x as Float, y as Float, along as Float, ahead as Float) as Array<Float> {
+        var a = along + ahead;
+        if (a > total) { a = total; }
+        var p = xyAt(a);
+        var dx = p[0] - x;
+        var dy = p[1] - y;
+        var deg = (Math.atan2(dx, dy) * 180.0d / Math.PI).toFloat();
+        if (deg < 0.0f) { deg += 360.0f; }
+        return [deg, Math.sqrt(dx * dx + dy * dy).toFloat()] as Array<Float>;
     }
 
     // Direction of travel (degrees clockwise from north) on segment `seg`.
@@ -511,5 +578,146 @@ class NavSteps {
             return 0.0f;
         }
         return stepAlong[current] - stepAlong[current - 1];
+    }
+}
+
+// Turn around (0.3.5): decides, one GPS fix at a time, when the walker is
+// heading away from the route ahead. Pure state machine: the view feeds it the
+// position, the along-route distance, and how far the route point ahead is off
+// his GPS course; it answers EV_SHOW (prompt + alert), EV_CLEAR or EV_NONE.
+//
+// - Standing still (or no decision possible) holds the current state: the
+//   compass is not used, because on a wrist the watch top points across the
+//   body (often 45-90 deg from where he faces), which a 120 deg test can't absorb.
+// - "Early" (at the start of a leg and right after a reroute) needs only
+//   TA_EARLY_FIXES / TA_EARLY_DIST_M; mid-route it needs TA_FIXES / TA_DIST_M.
+// - A stretch is cancelled when he gains TA_PROGRESS_M along the route (passing
+//   a sharp turn briefly puts the point ahead behind him).
+class TurnAround {
+    var active as Boolean = false;
+    var early as Boolean = true;
+    private var _n as Number = 0;        // wrong-way fixes in a row
+    private var _m as Float = 0.0f;      // distance covered over them
+    private var _along0 as Float = 0.0f; // along-route distance when the stretch began
+    private var _ok as Number = 0;       // right-way fixes in a row while active
+    private var _goodM as Float = 0.0f;  // distance walked the right way (ends the early window)
+    private var _hasLast as Boolean = false;
+    private var _lx as Float = 0.0f;
+    private var _ly as Float = 0.0f;
+
+    function initialize() {
+    }
+
+    function reset(isEarly as Boolean) as Void {
+        active = false;
+        early = isEarly;
+        _n = 0;
+        _m = 0.0f;
+        _ok = 0;
+        _goodM = 0.0f;
+        _hasLast = false;
+    }
+
+    // x, y: position (local metres); along: along-route distance; offDeg: absolute
+    // angle between his course and the bearing to the route point ahead;
+    // moving: speed above TA_MOVING_MPS; decidable: the point ahead is far enough
+    // to have a bearing and he is not at the end of the leg.
+    function onFix(x as Float, y as Float, along as Float, offDeg as Float, moving as Boolean, decidable as Boolean) as Number {
+        var step = _hasLast ? NavPath.dist(_lx, _ly, x, y) : 0.0f;
+        _lx = x;
+        _ly = y;
+        _hasLast = true;
+        if (!moving || !decidable) {
+            return NavLogic.EV_NONE;
+        }
+        if (active) {
+            if (offDeg < NavLogic.TA_OFF_DEG) {
+                _ok++;
+                if (_ok >= NavLogic.TA_CLEAR_FIXES) {
+                    active = false;
+                    _ok = 0;
+                    _n = 0;
+                    _m = 0.0f;
+                    return NavLogic.EV_CLEAR;
+                }
+            } else {
+                _ok = 0;
+            }
+            return NavLogic.EV_NONE;
+        }
+        if (offDeg > NavLogic.TA_ON_DEG) {
+            if (_n == 0) {
+                _along0 = along;
+                _m = 0.0f;
+            } else {
+                _m += step;
+            }
+            _n++;
+            if (along > _along0 + NavLogic.TA_PROGRESS_M) {
+                // Still getting along the route (e.g. through a sharp turn).
+                _n = 0;
+                _m = 0.0f;
+                return NavLogic.EV_NONE;
+            }
+            var needN = early ? NavLogic.TA_EARLY_FIXES : NavLogic.TA_FIXES;
+            var needM = early ? NavLogic.TA_EARLY_DIST_M : NavLogic.TA_DIST_M;
+            if (_n >= needN && _m >= needM) {
+                active = true;
+                early = false;
+                _ok = 0;
+                return NavLogic.EV_SHOW;
+            }
+            return NavLogic.EV_NONE;
+        }
+        // Not walking away: any stretch is broken.
+        _n = 0;
+        _m = 0.0f;
+        if (offDeg < NavLogic.TA_OFF_DEG) {
+            _goodM += step;
+            if (_goodM >= NavLogic.TA_EARLY_END_M) {
+                early = false;
+            }
+        }
+        return NavLogic.EV_NONE;
+    }
+}
+
+// Destination close behind (0.3.5): information only, at most once per approach.
+class DestHint {
+    var shown as Boolean = false;
+    private var _used as Boolean = false;
+
+    function initialize() {
+    }
+
+    // straightM: straight line to the destination; offDeg: absolute angle between
+    // his course and the destination's bearing; routeLeftM: route distance left.
+    function onFix(straightM as Float, offDeg as Float, routeLeftM as Float, moving as Boolean) as Number {
+        if (straightM > NavLogic.DB_RESET_M) {
+            // Well away: a later approach may show it again.
+            _used = false;
+            if (shown) {
+                shown = false;
+                return NavLogic.EV_CLEAR;
+            }
+            return NavLogic.EV_NONE;
+        }
+        if (shown) {
+            var detour = routeLeftM > NavLogic.DB_DETOUR * straightM;
+            if (straightM > NavLogic.DB_HIDE_M || !detour || (moving && offDeg < NavLogic.DB_HIDE_DEG)) {
+                shown = false;
+                return NavLogic.EV_CLEAR;
+            }
+            return NavLogic.EV_NONE;
+        }
+        if (_used || !moving) {
+            return NavLogic.EV_NONE;
+        }
+        if (NavLogic.destBehind(straightM, offDeg, routeLeftM)) {
+            shown = true;
+            _used = true;
+            return NavLogic.EV_SHOW;
+        }
+        return NavLogic.EV_NONE;
     }
 }
