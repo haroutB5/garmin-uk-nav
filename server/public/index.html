@@ -171,8 +171,25 @@
       outline: none;
     }
 
-    input:focus {
+    select {
+      width: 100%;
+      height: 44px;
+      padding: 0 12px;
+      margin-bottom: 8px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 15px;
+    }
+
+    input:focus,
+    select:focus {
       border-color: var(--accent);
+    }
+
+    #placeList {
+      margin-bottom: 8px;
     }
 
     .modes {
@@ -464,17 +481,23 @@
       <div class="card-header">
         <h2 class="card-title">Favourites</h2>
       </div>
+      <div class="fav-list" id="placeList"></div>
       <div class="fav-list" id="favList">
         <div class="queued-meta">No favourites saved.</div>
       </div>
       <div class="field">
-        <label for="favName">Add Favourite</label>
+        <label for="favSlot">Save a place</label>
+        <select id="favSlot" aria-label="Save as">
+          <option value="">Favourite</option>
+          <option value="home">Home</option>
+          <option value="work">Work</option>
+        </select>
         <div class="input-row">
-          <input type="text" id="favName" placeholder="Label (e.g. Home)" />
+          <input type="text" id="favName" placeholder="Label (e.g. Gym)" />
           <input type="text" id="favQuery" placeholder="Postcode / Place" />
         </div>
       </div>
-      <button type="button" class="btn" id="addFavBtn">Save Favourite</button>
+      <button type="button" class="btn" id="addFavBtn">Save</button>
     </section>
   </main>
 
@@ -574,6 +597,7 @@
         try {
           const data = await apiFetch('/api/home');
           renderQueued(data.queued);
+          renderPlaces(data.home || null, data.work || null);
           renderFavs(data.favs || []);
         } catch (err) {
           if (err.message !== 'unauthorized') {
@@ -763,6 +787,58 @@
         }
       });
 
+      // Home and Work: always shown, clearly labelled, with a Go and Clear button once set.
+      function renderPlaces(home, work) {
+        const list = $('placeList');
+        list.innerHTML = '';
+        [['home', 'Home', home], ['work', 'Work', work]].forEach(([slot, label, p]) => {
+          const item = document.createElement('div');
+          item.className = 'fav-item';
+          const info = document.createElement('div');
+          info.className = 'fav-info';
+          const nameEl = document.createElement('div');
+          nameEl.className = 'fav-name';
+          nameEl.textContent = label;
+          const qEl = document.createElement('div');
+          qEl.className = 'fav-q';
+          qEl.textContent = p ? p.n : 'Not set';
+          info.appendChild(nameEl);
+          info.appendChild(qEl);
+          item.appendChild(info);
+          if (p) {
+            const btns = document.createElement('div');
+            btns.className = 'fav-btns';
+            const goBtn = document.createElement('button');
+            goBtn.type = 'button';
+            goBtn.className = 'btn btn-sm';
+            goBtn.textContent = 'Go';
+            goBtn.addEventListener('click', () => {
+              const coord = `${p.lat},${p.lon}`;
+              $('toInput').value = coord;
+              favToHint = { value: coord, name: label };
+              showStatus(`Destination set to ${label}.`, 'ok');
+            });
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'btn btn-danger';
+            delBtn.textContent = '×';
+            delBtn.setAttribute('aria-label', `Clear ${label}`);
+            delBtn.addEventListener('click', async () => {
+              try {
+                await apiFetch(`/api/places/${slot}`, { method: 'DELETE' });
+                loadHome();
+              } catch (err) {
+                showStatus(err.message, 'err');
+              }
+            });
+            btns.appendChild(goBtn);
+            btns.appendChild(delBtn);
+            item.appendChild(btns);
+          }
+          list.appendChild(item);
+        });
+      }
+
       function renderFavs(favs) {
         const list = $('favList');
         list.innerHTML = '';
@@ -822,17 +898,19 @@
       }
 
       $('addFavBtn').addEventListener('click', async () => {
-        const n = $('favName').value.trim();
+        const slot = $('favSlot').value;
         const q = $('favQuery').value.trim();
+        // Home and Work need only the place; a favourite also needs a label.
+        const n = $('favName').value.trim() || (slot ? q : '');
         if (!n || !q) {
           showStatus('Enter both a label and postcode/place.', 'err');
           return;
         }
-        showStatus('Saving favourite…');
+        showStatus(slot ? `Saving ${slot === 'home' ? 'Home' : 'Work'}…` : 'Saving favourite…');
         try {
           const favPayload = { n, q };
           if (lastGps) favPayload.near = lastGps;
-          await apiFetch('/api/favourites', {
+          await apiFetch(slot ? `/api/places/${slot}` : '/api/favourites', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(favPayload),

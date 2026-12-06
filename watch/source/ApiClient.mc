@@ -114,6 +114,52 @@ module ApiClient {
         );
     }
 
+    // Home / Work: save a place (the server finds its coordinates) or clear it.
+    // Same authenticated calls as everything else; no token is ever put in the URL.
+    function savePlace(
+        slot as String,
+        name as String,
+        query as String,
+        lat as Double?,
+        lon as Double?,
+        cb as Method(code as Number, data as Dictionary or String or Null) as Void
+    ) as Void {
+        var url = Config.getBaseUrl() + "/api/places/" + slot;
+        var body = { "n" => name, "q" => query } as Dictionary;
+        if (lat != null && lon != null) {
+            body["near"] = lat.format("%.4f") + "," + lon.format("%.4f");
+        }
+        var headers = buildHeaders();
+        headers["Content-Type"] = Communications.REQUEST_CONTENT_TYPE_JSON;
+        Communications.makeWebRequest(
+            url,
+            body,
+            {
+                :method => Communications.HTTP_REQUEST_METHOD_POST,
+                :headers => headers,
+                :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON
+            },
+            cb
+        );
+    }
+
+    function clearPlace(
+        slot as String,
+        cb as Method(code as Number, data as Dictionary or String or Null) as Void
+    ) as Void {
+        var url = Config.getBaseUrl() + "/api/places/" + slot;
+        Communications.makeWebRequest(
+            url,
+            {},
+            {
+                :method => Communications.HTTP_REQUEST_METHOD_DELETE,
+                :headers => buildHeaders(),
+                :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON
+            },
+            cb
+        );
+    }
+
     function fetchTrip(
         tripId as String,
         cb as Method(code as Number, data as Dictionary or String or Null) as Void

@@ -26,15 +26,17 @@ class SearchView extends WatchUi.View {
     const SETTLE_MS = 150;
 
     private var _gps as GpsTracker;
+    private var _pick as PickCtx?;
     private var _state as Number = ST_NEW;
     private var _pending as String = "";
     private var _lastText as String = "";
     private var _timer as Timer.Timer? = null;
     private var _mq as Marquee = new Marquee();
 
-    function initialize(gps as GpsTracker) {
+    function initialize(gps as GpsTracker, pick as PickCtx?) {
         View.initialize();
         _gps = gps;
+        _pick = pick;
     }
 
     function onShow() as Void {
@@ -120,6 +122,12 @@ class SearchView extends WatchUi.View {
     private function goToRoutes() as Void {
         _state = ST_DONE;
         Recents.add(_pending, _pending);
+        var pick = _pick;
+        if (pick != null) {
+            var sv = new PlaceSaveView(_gps, pick, _pending, _pending);
+            WatchUi.switchToView(sv, new PlaceSaveDelegate(sv), WatchUi.SLIDE_LEFT);
+            return;
+        }
         var rv = new RoutePickerView(_gps, _pending, _pending, "transit");
         // Replace this host view so Back from the results returns to the menu.
         WatchUi.switchToView(rv, new RoutePickerViewDelegate(rv), WatchUi.SLIDE_LEFT);

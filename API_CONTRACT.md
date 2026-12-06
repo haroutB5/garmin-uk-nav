@@ -17,12 +17,15 @@ Public health check (no auth):
 ```
 
 ### `GET /api/home?lat=<f>&lon=<f>` (Budget: ≤ 3 KB)
-Returns saved favourites and the currently queued "Send to Watch" trip (if any).
+Returns the saved Home and Work places, the other favourites, and the currently queued "Send to Watch" trip (if any).
+`home` and `work` are `null` until set; `favs` never repeats them (0.3.4).
 ```json
 {
   "favs": [
-    { "id": "home", "n": "Home", "q": "SW1A 1AA", "lat": 51.50101, "lon": -0.14159 }
+    { "id": "gym_ab12", "n": "Gym", "q": "N1 9GU", "lat": 51.53, "lon": -0.12 }
   ],
+  "home": { "id": "home", "n": "SW1A 1AA", "q": "SW1A 1AA", "lat": 51.50101, "lon": -0.14159 },
+  "work": null,
   "queued": {
     "id": "trp_abc123",
     "to": "King's Cross",
@@ -200,9 +203,13 @@ New foot route from the walker's position to the end of a **walking** leg (OSRM)
 - Renders OpenStreetMap raster tiles (styled to AMOLED dark mode server-side, or a custom `MAP_TILE_URL_TEMPLATE`) cached locally in `${DATA_DIR}/tiles/osm/`, composites to `w × h` with round-watch corner masking, draws the route polyline (official line hex colours) + start/change/end markers via SVG overlay, and quantizes to `colors` (default `64`, clamped `16..128`).
 
 ### PWA Management Endpoints
-- `GET /api/favourites` — list favourites
+- `GET /api/favourites` — `{ "favs": [...], "home": {...}|null, "work": {...}|null }` (`favs` leaves out Home and Work)
 - `POST /api/favourites` — `{ "n": "Home", "q": "SW1A 1AA", "lat": 51.501, "lon": -0.141 }` (auto-geocodes if `lat`/`lon` omitted; add `"near": "lat,lon"` to resolve the query near that point)
 - `DELETE /api/favourites/:id` — remove favourite
+- `GET /api/places` — `{ "home": {...}|null, "work": {...}|null }`
+- `POST /api/places/home` and `POST /api/places/work` (0.3.4) — body as for `POST /api/favourites` (`n`, `q`, optional `lat`/`lon`/`near`; geocodes when no coordinates). Stored as a favourite with the fixed id `home` / `work`, replacing any earlier one. `404 unknown_slot`, `400 missing_fields | geocode_failed`. The watch uses this.
+- `DELETE /api/places/home` and `DELETE /api/places/work` — clears the slot (`200` even when it was already empty).
+- `POST /api/favourites` refuses the ids `home` and `work` (`400 reserved_id`).
 - `POST /api/queue` — `{ "from": "lat,lon or query", "to": "query or lat,lon", "mode": "transit", "near": "lat,lon (optional)" }` — plans the trip (same near-caller place lookup as `/api/plan`) and sets it as the watch's `queued` trip.
 - `DELETE /api/queue` — clears the queued trip.
 - `GET /share?title=&text=&url=` — Web Share Target handler on the PWA that extracts a place/postcode/Google Maps or Citymapper share URL and pre-fills "Send to Watch".
