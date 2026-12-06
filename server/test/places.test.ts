@@ -48,14 +48,14 @@ const post = (app: CreatedApp['app'], url: string, body: unknown) =>
   app.request(url, { method: 'POST', headers: H, body: JSON.stringify(body) });
 
 describe('Home and Work places', () => {
-  it('starts empty and reports 0.3.4 on /api/health', async () => {
+  it('starts empty and reports 0.4.1 on /api/health', async () => {
     const { app } = await makeApp();
     const home = (await (await app.request('/api/home', { headers: H })).json()) as HomeResponse;
     expect(home.home).toBeNull();
     expect(home.work).toBeNull();
     expect(home.favs).toEqual([]);
     const health = (await (await app.request('/api/health')).json()) as { version: string };
-    expect(health.version).toBe('0.3.4');
+    expect(health.version).toBe('0.4.1');
   });
 
   it('saves Home with a postcode (geocoded) and Work with explicit coordinates', async () => {

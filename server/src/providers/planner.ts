@@ -8,6 +8,7 @@ import type {
   PlanOption,
   PlanResponse,
   QueuedTripSummary,
+  RoutePref,
   StoredLegGeo,
   StoredTileTarget,
   StoredTrip,
@@ -25,8 +26,12 @@ export interface PlannerDeps {
   fetchImpl?: typeof fetch;
   /** Optional caller position, used to bias text lookups when neither end is a lat,lon. */
   near?: Coord | null;
+  /** Display name for a lat,lon `from` (a picked address/place), instead of "Current location". */
+  fromName?: string;
   /** Display name for a lat,lon `to` (a tapped watch suggestion), instead of "51.5, -0.1". */
   toName?: string;
+  /** Route preference for transit planning (Citymapper-style classic / direct / lesswalk). */
+  pref?: RoutePref;
 }
 
 export interface PlanResult {
@@ -95,20 +100,42 @@ export async function planUkJourney(
 ): Promise<PlanResult | null> {
   const fetchImpl = deps.fetchImpl ?? fetch;
 
-  // When one end is the watch's lat/lon, resolve the other end near it
-  // ("Kings Cross" from Oxford Circus is the London station, not a hamlet in Bucks).
-  const fromLiteral = parseLatLon(fromRaw) ?? deps.near ?? null;
-  const toLiteral = parseLatLon(toRaw) ?? deps.near ?? null;
+  // Anchor-aware geocoding: resolve the more specific end first (lat,lon or UK postcode,
+  // or `from` first when both are text) and use its exact coordinates as `near` for the
+  // other end so "From: 55 Edridge Road, CR0 1EG" -> "To: tesco" NEVER hallucinates a
+  // Tesco in another city!
+  const hasPostcode = (s: string) => /\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b/i.test(s);
+  const fromDirect = parseLatLon(fromRaw);
+  const toDirect = parseLatLon(toRaw);
   const geoOpts = (near: Coord | null) => ({ near, tflAppKey: deps.tflAppKey });
-  const [fromPlace, toPlace] = await Promise.all([
-    geocodeUK(fromRaw, fetchImpl, geoOpts(toLiteral)),
-    geocodeUK(toRaw, fetchImpl, geoOpts(fromLiteral)),
-  ]);
+
+  let fromPlace: Awaited<ReturnType<typeof geocodeUK>>;
+  let toPlace: Awaited<ReturnType<typeof geocodeUK>>;
+  if (fromDirect && toDirect) {
+    [fromPlace, toPlace] = await Promise.all([
+      geocodeUK(fromRaw, fetchImpl, geoOpts(toDirect)),
+      geocodeUK(toRaw, fetchImpl, geoOpts(fromDirect)),
+    ]);
+  } else if ((toDirect || hasPostcode(toRaw)) && !fromDirect && !hasPostcode(fromRaw)) {
+    toPlace = await geocodeUK(toRaw, fetchImpl, geoOpts(deps.near ?? null));
+    const anchor: Coord | null = toPlace ? [toPlace.lat, toPlace.lon] : (deps.near ?? null);
+    fromPlace = await geocodeUK(fromRaw, fetchImpl, geoOpts(anchor));
+  } else {
+    fromPlace = await geocodeUK(fromRaw, fetchImpl, geoOpts(toDirect ?? deps.near ?? null));
+    const anchor: Coord | null = fromPlace ? [fromPlace.lat, fromPlace.lon] : (deps.near ?? null);
+    toPlace = await geocodeUK(toRaw, fetchImpl, geoOpts(anchor));
+  }
   if (!fromPlace || !toPlace) return null;
 
   const fromCoord: Coord = [fromPlace.lat, fromPlace.lon];
   const toCoord: Coord = [toPlace.lat, toPlace.lon];
-  const fromLabel = fromPlace.label === `${fromPlace.lat}, ${fromPlace.lon}` ? 'Current location' : fromPlace.label;
+  const fromName = (deps.fromName ?? '').trim().slice(0, 40);
+  const fromLabel =
+    fromName && parseLatLon(fromRaw)
+      ? fromName
+      : fromPlace.label === `${fromPlace.lat}, ${fromPlace.lon}`
+        ? 'Current location'
+        : fromPlace.label;
   const toName = (deps.toName ?? '').trim().slice(0, 40);
   const toLabel = toName && parseLatLon(toRaw) ? toName : toPlace.label;
 
@@ -125,6 +152,7 @@ export async function planUkJourney(
         mode,
         deps.tflAppKey,
         fetchImpl,
+        deps.pref ?? 'classic',
       );
     } catch {
       candidates = [];
@@ -202,6 +230,8 @@ export async function planUkJourney(
       id,
       mins: cand.mins,
       eta: cand.eta,
+      ...(cand.dep ? { dep: cand.dep } : {}),
+      ...(cand.tag ? { tag: cand.tag } : {}),
       walkM: cand.walkM,
       legs: cand.legs.map((l) => ({ m: l.m, ln: l.ln, c: l.c })),
       disr: Boolean(cand.disr),
@@ -220,6 +250,7 @@ export async function planUkJourney(
   }
 
   const plan = enforcePlanBudget({
+    from: fromLabel,
     to: toLabel,
     opts,
   });

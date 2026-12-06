@@ -11,6 +11,8 @@ export type TransitMode =
 
 export type PlanMode = 'transit' | 'walk' | 'cycle';
 
+export type RoutePref = 'classic' | 'direct' | 'lesswalk';
+
 export type Coord = [lat: number, lon: number];
 
 export type BBox = [minLat: number, minLon: number, maxLat: number, maxLon: number];
@@ -71,12 +73,15 @@ export interface PlanOption {
   id: string;
   mins: number;
   eta: string;
+  dep?: string;
+  tag?: string;
   walkM: number;
   legs: PlanLegSummary[];
   disr: boolean;
 }
 
 export interface PlanResponse {
+  from?: string;
   to: string;
   opts: PlanOption[];
 }

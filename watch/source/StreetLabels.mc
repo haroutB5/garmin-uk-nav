@@ -181,7 +181,7 @@ class StreetLabels {
             }
             for (var k = 0; k < tries.size(); k++) {
                 var tr = tries[k];
-                var seg = screenSeg(tr[0], tr[1], tr[2].toFloat(), tr[3].toFloat(), tw, wx, wy, c, s, ax, ay);
+                var seg = screenSeg(tr[0], tr[1], tr[2].toFloat(), tr[3].toFloat(), tw, wx, wy, c, s, ax, ay, 1.0f);
                 if (!fits(seg) || hitsLabels(seg, segs)) {
                     continue;
                 }
@@ -223,11 +223,11 @@ class StreetLabels {
 
     // [x0, y0, x1, y1] of the label's centre line on screen.
     private function screenSeg(lx as Double, ly as Double, ux as Float, uy as Float, tw as Number,
-            wx as Double, wy as Double, c as Float, s as Float, ax as Number, ay as Number) as Array<Float> {
+            wx as Double, wy as Double, c as Float, s as Float, ax as Number, ay as Number, scale as Float) as Array<Float> {
         var dx = (lx - wx).toFloat();
         var dy = (ly - wy).toFloat();
-        var sx = ax + dx * c + dy * s;
-        var sy = ay + dy * c - dx * s;
+        var sx = ax + (dx * c + dy * s) * scale;
+        var sy = ay + (dy * c - dx * s) * scale;
         var vx = ux * c + uy * s;
         var vy = uy * c - ux * s;
         if (!angled) {
@@ -287,7 +287,7 @@ class StreetLabels {
 
     // Draw the placed labels for this frame (same transform as the map).
     // Returns how many were drawn.
-    function draw(dc as Graphics.Dc, wx as Double, wy as Double, hdg as Float, ax as Number, ay as Number) as Number {
+    function draw(dc as Graphics.Dc, wx as Double, wy as Double, hdg as Float, ax as Number, ay as Number, scale as Float) as Number {
         var n = txt.size();
         if (n == 0) {
             return 0;
@@ -298,7 +298,7 @@ class StreetLabels {
         var now = System.getTimer();
         var drawn = 0;
         for (var i = 0; i < n; i++) {
-            var seg = screenSeg(_wx[i], _wy[i], _ux[i], _uy[i], _tw[i], wx, wy, c, s, ax, ay);
+            var seg = screenSeg(_wx[i], _wy[i], _ux[i], _uy[i], _tw[i], wx, wy, c, s, ax, ay, scale);
             // Hide behind a chip or past the edge at once; come back only once clear for a while.
             if (!fits(seg)) {
                 _hidden[i] = true;
