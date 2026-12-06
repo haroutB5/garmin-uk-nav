@@ -125,10 +125,11 @@ function testCorridorStreetNames(logger as Test.Logger) as Boolean {
     var m = new CorridorMap();
     m.addPage({ "z" => 17, "c" => [[100, 200, "?E??_OY@cNCCSg@AC", "?C?gEoK?ACcB??_O"]], "nm" => ["Park Ln", "Station Rd"], "more" => 0 });
     m.addPage({ "z" => 17, "c" => [[101, 200, "?E??_OY@cNCCSg@AC", "?C?gEoK?"]], "nm" => ["Park Ln"], "more" => 0 });
-    // Each name held once across pages
+    // Each name held once across pages; labels decode lazily alongside cells
     Test.assertEqual(m.names.size(), 2);
     var ox = 100 * 256.0d;
     var oy = 200 * 256.0d;
+    Test.assertEqual(m.decodePending(4, ox, oy), 2);
     // On Park Ln heading east (or west): found; heading north there: no street that way nearby
     Test.assertEqual(m.names[m.nameNear(ox + 120.0d, oy + 105.0d, 1.0d, 0.0d, 20.0d)], "Park Ln");
     Test.assertEqual(m.names[m.nameNear(ox + 120.0d, oy + 105.0d, -1.0d, 0.0d, 20.0d)], "Park Ln");

@@ -157,6 +157,27 @@ class NavigateView extends WatchUi.View {
     private var _ax as Number = 227;
     private var _ay as Number = 316;
 
+    // Touch map panning, zoom & full-remaining-journey overview (0.3.6 - 0.3.10):
+    // screen-space offset from (_ax, _ay), vector scale, and full-journey fit mode.
+    const PAN_TIMEOUT_MS = 15000;
+    const BTN_NONE = 0;
+    const BTN_FIT = 1;
+    const BTN_PLUS = 2;
+    const BTN_MINUS = 3;
+    private var _panX as Number = 0;
+    private var _panY as Number = 0;
+    private var _panHdg as Float = 0.0f;
+    private var _panLastMs as Number = 0;
+    private var _overview as Boolean = false;
+    private var _remLegs as Array<Array> = [] as Array<Array>;
+    private var _zoomLevels as Array<Float> = [0.35f, 0.6f, 1.0f, 1.5f, 2.0f] as Array<Float>;
+    private var _zoomIdx as Number = 2;
+    private var _zoomBtnX as Number = 350;
+    private var _fitBtnY as Number = 148;
+    private var _zoomPlusY as Number = 200;
+    private var _zoomMinusY as Number = 252;
+    private var _zoomBtnR as Number = 20;
+
     function initialize(tripData as Dictionary, gps as GpsTracker, startLeg as Number) {
         View.initialize();
         trip = tripData;
@@ -183,12 +204,19 @@ class NavigateView extends WatchUi.View {
         _noteCy = _chipCy + _chipH / 2 + 8 + dc.getFontHeight(Graphics.FONT_XTINY) / 2 + 4;
         _ax = _w / 2;
         _ay = (_h * 65) / 100;
+        _zoomBtnR = (_w * 51) / 1000;
+        if (_zoomBtnR < 18) { _zoomBtnR = 18; }
+        _zoomBtnX = _w - _zoomBtnR - 18;
+        _fitBtnY = (_h * 38) / 100;
+        _zoomPlusY = _fitBtnY + _zoomBtnR * 2 + 10;
+        _zoomMinusY = _zoomPlusY + _zoomBtnR * 2 + 10;
         labels.setup(dc);
-        // Labels stay clear of the guidance chip, the note slot and the strip.
+        // Labels stay clear of the guidance chip, the note slot, map buttons and the strip.
         var fx = dc.getFontHeight(Graphics.FONT_XTINY) + 8;
         labels.avoid = [
             [_w / 2 - 110, _chipCy - _chipH / 2, _w / 2 + 110, _chipCy + _chipH / 2],
             [_w / 2 - 120, _noteCy - fx / 2, _w / 2 + 120, _noteCy + fx / 2],
+            [_zoomBtnX - _zoomBtnR - 6, _fitBtnY - _zoomBtnR - 4, _w, _zoomMinusY + _zoomBtnR + 4],
             [0, _stripTop, _w, _h]
         ] as Array<Array<Number>>;
         labels.meX = _ax;
@@ -225,6 +253,11 @@ class NavigateView extends WatchUi.View {
         // Free the bitmap while hidden.
         _tile = null;
         _tileStatic = false;
+        _panX = 0;
+        _panY = 0;
+        _panLastMs = 0;
+        _overview = false;
+        _zoomIdx = 2;
     }
 
     function onGps() as Void {
@@ -241,10 +274,10 @@ class NavigateView extends WatchUi.View {
         }
         _tick++;
         var moved = animate();
-        var decoding = corridor.decodePending(2, _labX, _labY) > 0;
+        var decoding = corridor.decodePending(1, _labX, _labY) > 0;
         if (decoding) {
             moved = true;
-        } else if (_tick % 4 == 2 && _isWalk && _labView && labels.stale(_labX, _labY, _labH, _labKey)) {
+        } else if (_tick % 4 == 2 && _isWalk && _labView && !isPanned() && !_overview && labels.stale(_labX, _labY, _labH, _labKey)) {
             // Street names: chosen here, in their own callback, never in a frame.
             var pt0 = System.getTimer();
             labels.place(labelCandidates(), _labX, _labY, _labH, _ax, _ay, _labKey);
@@ -254,6 +287,11 @@ class NavigateView extends WatchUi.View {
             moved = true;
         }
         if (_tick % 4 == 0) {
+            if (isPanned() && System.getTimer() - _panLastMs >= PAN_TIMEOUT_MS) {
+                _panX = 0;
+                _panY = 0;
+                _panLastMs = 0;
+            }
             update();
             WatchUi.requestUpdate();
         } else if (moved) {
@@ -340,6 +378,12 @@ class NavigateView extends WatchUi.View {
         _forceTile = true;
         _tile = null;
         _tileStatic = false;
+        _panX = 0;
+        _panY = 0;
+        _panLastMs = 0;
+        _overview = false;
+        _zoomIdx = 2;
+        _remLegs = buildRemainingLegs();
         _legStartMs = System.getTimer();
         _pathVer++;
         labels.clear();
@@ -425,6 +469,50 @@ class NavigateView extends WatchUi.View {
             if (t instanceof Array && (t as Array).size() >= 2) {
                 var ta = t as Array;
                 out.add([(ta[0] as Numeric).toDouble(), (ta[1] as Numeric).toDouble()] as Array<Double>);
+            }
+        }
+        return out;
+    }
+
+    // Cached polylines for legs after legIndex, used by Full Remaining Journey overview.
+    // Each entry: [color as Number, pts as Array<Array<Double>>].
+    private function buildRemainingLegs() as Array<Array> {
+        var out = [] as Array<Array>;
+        for (var i = legIndex + 1; i < _legs.size(); i++) {
+            var l = _legs[i];
+            var pts = [] as Array<Array<Double>>;
+            if (l["p"] instanceof Array) {
+                pts = NavLogic.decodePoly(l["p"] as Array);
+            }
+            if (pts.size() < 2 && l["turns"] instanceof Array) {
+                var ts = l["turns"] as Array;
+                for (var k = 0; k < ts.size(); k++) {
+                    var t = ts[k];
+                    if (t instanceof Array && (t as Array).size() >= 2) {
+                        var ta = t as Array;
+                        pts.add([(ta[0] as Numeric).toDouble(), (ta[1] as Numeric).toDouble()] as Array<Double>);
+                    }
+                }
+            }
+            if (pts.size() < 2 && l["sp"] instanceof Array) {
+                pts = NavLogic.decodePoly(l["sp"] as Array);
+            }
+            if (pts.size() >= 2) {
+                // Keep at most ~24 vertices per future leg so overview redraws stay instant.
+                var slim = pts;
+                if (pts.size() > 24) {
+                    slim = [] as Array<Array<Double>>;
+                    var step = (pts.size() - 1) / 23.0f;
+                    for (var j = 0; j < 23; j++) {
+                        slim.add(pts[(j * step).toNumber()]);
+                    }
+                    slim.add(pts[pts.size() - 1]);
+                }
+                var m = (l["m"] instanceof String) ? (l["m"] as String) : "";
+                var col = (m.equals("walk") || m.equals("cycle"))
+                    ? C_ROUTE
+                    : GeoMath.parseHexColor(l["c"] as String?, C_ROUTE);
+                out.add([col, slim] as Array);
             }
         }
         return out;
@@ -803,6 +891,186 @@ class NavigateView extends WatchUi.View {
         WatchUi.requestUpdate();
     }
 
+    function canPan() as Boolean {
+        return _isWalk && !_arrived && _legs.size() > 0;
+    }
+
+    function canZoom() as Boolean {
+        return canPan() && (corridor.size() > 0 || _tile == null);
+    }
+
+    function isPanned() as Boolean {
+        return _panX != 0 || _panY != 0;
+    }
+
+    function isZoomed() as Boolean {
+        return _zoomIdx != 2;
+    }
+
+    function isOverview() as Boolean {
+        return _overview;
+    }
+
+    function isOffCenter() as Boolean {
+        return _overview || isPanned() || isZoomed();
+    }
+
+    function currentZoom() as Float {
+        return _zoomLevels[_zoomIdx];
+    }
+
+    function zoomLabel() as String {
+        if (_zoomIdx == 0) { return "0.35x"; }
+        if (_zoomIdx == 1) { return "0.6x"; }
+        if (_zoomIdx == 3) { return "1.5x"; }
+        if (_zoomIdx == 4) { return "2x"; }
+        return "1x";
+    }
+
+    function toggleOverview() as Void {
+        if (!canPan()) {
+            return;
+        }
+        if (isOffCenter()) {
+            recenter();
+            return;
+        }
+        _overview = true;
+        _panX = 0;
+        _panY = 0;
+        _panLastMs = 0;
+        _zoomIdx = 2;
+        WatchUi.requestUpdate();
+    }
+
+    function zoomBy(delta as Number) as Void {
+        if (!canZoom()) {
+            return;
+        }
+        if (_overview) {
+            if (delta > 0) {
+                _overview = false;
+                _zoomIdx = 1;
+                _panX = 0;
+                _panY = 0;
+                _panLastMs = 0;
+                WatchUi.requestUpdate();
+            }
+            return;
+        }
+        var next = _zoomIdx + delta;
+        if (next < 0) { next = 0; }
+        if (next >= _zoomLevels.size()) { next = _zoomLevels.size() - 1; }
+        if (next == _zoomIdx) {
+            return;
+        }
+        var oldScale = _zoomLevels[_zoomIdx];
+        var newScale = _zoomLevels[next];
+        var ratio = newScale / oldScale;
+        _panX = (_panX * ratio).toNumber();
+        _panY = (_panY * ratio).toNumber();
+        _zoomIdx = next;
+        if (isPanned()) {
+            _panLastMs = System.getTimer();
+        }
+        if (_zoomIdx == 2 && !isPanned()) {
+            flash("Zoom 1x", 1000);
+        }
+        WatchUi.requestUpdate();
+    }
+
+    function hitMapButton(coords as Array<Number>) as Number {
+        if (!canPan() || !System.getDeviceSettings().isTouchScreen) {
+            return BTN_NONE;
+        }
+        var tx = coords[0];
+        var ty = coords[1];
+        // Generous touch strip along the right rim so thumb taps always register.
+        if (tx < _zoomBtnX - _zoomBtnR - 18) {
+            return BTN_NONE;
+        }
+        var maxDy = _zoomBtnR + 12;
+        var bestBtn = BTN_NONE;
+        var bestDy = maxDy + 1;
+
+        var dFit = (ty - _fitBtnY).abs();
+        if (dFit <= maxDy && dFit < bestDy) {
+            bestDy = dFit;
+            bestBtn = BTN_FIT;
+        }
+        if (canZoom()) {
+            var dPlus = (ty - _zoomPlusY).abs();
+            if (dPlus <= maxDy && dPlus < bestDy) {
+                bestDy = dPlus;
+                bestBtn = BTN_PLUS;
+            }
+            var dMinus = (ty - _zoomMinusY).abs();
+            if (dMinus <= maxDy && dMinus < bestDy) {
+                bestDy = dMinus;
+                bestBtn = BTN_MINUS;
+            }
+        }
+        return bestBtn;
+    }
+
+    function isOnZoomButton(coords as Array<Number>) as Boolean {
+        return hitMapButton(coords) != BTN_NONE;
+    }
+
+    function handleMapTap(coords as Array<Number>) as Boolean {
+        var btn = hitMapButton(coords);
+        if (btn == BTN_FIT) {
+            toggleOverview();
+            return true;
+        }
+        if (btn == BTN_PLUS) {
+            zoomBy(1);
+            return true;
+        }
+        if (btn == BTN_MINUS) {
+            zoomBy(-1);
+            return true;
+        }
+        return false;
+    }
+
+    function panBy(dx as Number, dy as Number) as Void {
+        if (!canPan()) {
+            return;
+        }
+        if (_overview) {
+            _overview = false;
+            _zoomIdx = 1;
+            _panHdg = 0.0f;
+        } else if (!isPanned()) {
+            _panHdg = _drawHdg;
+        }
+        var nx = _panX + dx;
+        var ny = _panY + dy;
+        var lim = _w * 2;
+        if (nx > lim) { nx = lim; }
+        if (nx < -lim) { nx = -lim; }
+        if (ny > lim) { ny = lim; }
+        if (ny < -lim) { ny = -lim; }
+        _panX = nx;
+        _panY = ny;
+        _panLastMs = System.getTimer();
+        WatchUi.requestUpdate();
+    }
+
+    function recenter() as Void {
+        if (!isOffCenter()) {
+            return;
+        }
+        _overview = false;
+        _panX = 0;
+        _panY = 0;
+        _panLastMs = 0;
+        _zoomIdx = 2;
+        flash("Centered", 900);
+        WatchUi.requestUpdate();
+    }
+
     private function flash(text as String, ms as Number) as Void {
         _flash = text;
         _flashUntil = System.getTimer() + ms;
@@ -1177,6 +1445,7 @@ class NavigateView extends WatchUi.View {
         var hasFlash = _flash.length() > 0 && System.getTimer() < _flashUntil;
         if (_isWalk) {
             drawWalkMap(dc);
+            drawZoomControls(dc);
             drawWalkBanner(dc);
             // Draw flash pill before drawBottomStrip: drawBottomStrip uses dc.setFill()
             // for translucency, which takes precedence over dc.setColor() on subsequent fills.
@@ -1203,8 +1472,8 @@ class NavigateView extends WatchUi.View {
         return mpp;
     }
 
-    // Position on screen of (lat, lon) with the walker at (_ax, _ay), heading `hdg` up.
-    private function toScreen(lat as Double, lon as Double, cLat as Double, cLon as Double, hdg as Float, mpp as Float) as Array<Number> {
+    // Position on screen of (lat, lon) with (cLat, cLon) anchored at (ax, ay), heading `hdg` up.
+    private function toScreenAt(lat as Double, lon as Double, cLat as Double, cLon as Double, hdg as Float, mpp as Float, ax as Number, ay as Number) as Array<Number> {
         var kx = (NavLogic.M_PER_DEG_LAT * Math.cos(cLat * Math.PI / 180.0d)).toFloat();
         var e = ((lon - cLon) * kx).toFloat();
         var n = ((lat - cLat) * NavLogic.M_PER_DEG_LAT).toFloat();
@@ -1213,7 +1482,12 @@ class NavigateView extends WatchUi.View {
         var s = Math.sin(r).toFloat();
         var x = (e * c - n * s) / mpp;
         var y = -(e * s + n * c) / mpp;
-        return [_ax + x.toNumber(), _ay + y.toNumber()] as Array<Number>;
+        return [ax + x.toNumber(), ay + y.toNumber()] as Array<Number>;
+    }
+
+    // Position on screen of (lat, lon) with the walker at (_ax + _panX, _ay + _panY), heading `hdg` up.
+    private function toScreen(lat as Double, lon as Double, cLat as Double, cLon as Double, hdg as Float, mpp as Float) as Array<Number> {
+        return toScreenAt(lat, lon, cLat, cLon, hdg, mpp, _ax + _panX, _ay + _panY);
     }
 
     private function drawWalkMap(dc as Graphics.Dc) as Void {
@@ -1232,6 +1506,10 @@ class NavigateView extends WatchUi.View {
             cLat = path.lat0;
             cLon = path.lon0;
         }
+        if (_overview) {
+            drawOverviewMap(dc, fix, cLat, cLon, path);
+            return;
+        }
         var hdg = _dispInit ? _dispHdg : _frameHdg;
         if (!fix) {
             hdg = _frameHdg;
@@ -1240,8 +1518,15 @@ class NavigateView extends WatchUi.View {
         if (!vector && _tile != null) {
             hdg = _tileStatic ? 0.0f : _tileHdg;
         }
+        var panned = isPanned();
+        if (panned && (vector || !_tileStatic)) {
+            hdg = _panHdg;
+        }
         _drawHdg = hdg;
-        var mpp = framePixelScale(cLat);
+        var zoom = (vector || _tile == null) ? currentZoom() : 1.0f;
+        var mpp = framePixelScale(cLat) / zoom;
+        var ax = _ax + _panX;
+        var ay = _ay + _panY;
 
 
         // Base map: the corridor streets (vector, rotated every frame), else a raster tile
@@ -1249,12 +1534,12 @@ class NavigateView extends WatchUi.View {
         if (vector) {
             // Cull to the visible circle (plus the width of a road)
             var vr = (_w < _h ? _w : _h) / 2;
-            corridor.draw(dc, Corridor.worldX(cLon), Corridor.worldY(cLat), hdg, _ax, _ay, _w / 2, _h / 2, vr + 6);
+            corridor.draw(dc, Corridor.worldX(cLon), Corridor.worldY(cLat), hdg, ax, ay, _w / 2, _h / 2, vr + 6, zoom);
         } else if (tile != null) {
             if (_tileStatic) {
                 var bb = _tileBbox as Array<Numeric>;
                 var pt = GeoMath.projectToTile(cLat, cLon, bb, _w, _h);
-                dc.drawBitmap(_ax - pt[0], _ay - pt[1], tile);
+                dc.drawBitmap(ax - pt[0], ay - pt[1], tile);
             } else {
                 var anchor = toScreen(_tileLat, _tileLon, cLat, cLon, hdg, mpp);
                 dc.drawBitmap(anchor[0] - _w / 2, anchor[1] - (_ay - _bandTop), tile);
@@ -1268,7 +1553,7 @@ class NavigateView extends WatchUi.View {
             var pts = [] as Array<Array<Number>>;
             if (fix && _perp < 25.0f) {
                 // Start at the walker's point on the route.
-                pts.add([_ax, _ay] as Array<Number>);
+                pts.add([ax, ay] as Array<Number>);
                 startI = _seg + 1;
             }
             for (var i = startI; i < path.size(); i++) {
@@ -1304,14 +1589,14 @@ class NavigateView extends WatchUi.View {
             var bp = toScreen(_backLat, _backLon, cLat, cLon, hdg, mpp);
             dc.setColor(C_WARN, Graphics.COLOR_TRANSPARENT);
             dc.setPenWidth(4);
-            var dxl = bp[0] - _ax;
-            var dyl = bp[1] - _ay;
+            var dxl = bp[0] - ax;
+            var dyl = bp[1] - ay;
             var len = Math.sqrt(dxl * dxl + dyl * dyl).toFloat();
             var dashes = (len / 14.0f).toNumber();
             for (var q2 = 0; q2 < dashes; q2 += 2) {
                 var f0 = q2 / dashes.toFloat();
                 var f1 = (q2 + 1) / dashes.toFloat();
-                dc.drawLine(_ax + (dxl * f0).toNumber(), _ay + (dyl * f0).toNumber(), _ax + (dxl * f1).toNumber(), _ay + (dyl * f1).toNumber());
+                dc.drawLine(ax + (dxl * f0).toNumber(), ay + (dyl * f0).toNumber(), ax + (dxl * f1).toNumber(), ay + (dyl * f1).toNumber());
             }
             dc.fillCircle(bp[0], bp[1], 6);
             dc.setPenWidth(1);
@@ -1326,19 +1611,229 @@ class NavigateView extends WatchUi.View {
             _labView = false;
             _labDrawn = 0;
         } else {
-            _labKey = legIndex.toString() + "/" + _pathVer + "/" + ((steps2 != null) ? steps2.current : -1) + "/" + corridor.names.size();
+            _labKey = legIndex.toString() + "/" + _pathVer + "/" + ((steps2 != null) ? steps2.current : -1) + "/" + corridor.names.size() + "/" + corridor.decoded;
             _labX = cwx;
             _labY = cwy;
             _labH = hdg;
             _labView = true;
             labels.measure(dc);
-            _labDrawn = labels.draw(dc, cwx, cwy, hdg, _ax, _ay);
+            _labDrawn = labels.draw(dc, cwx, cwy, hdg, ax, ay, zoom);
         }
 
-        // Walker arrow, fixed in the lower middle
+        // Walker arrow, at (ax, ay)
         if (fix) {
-            drawMe(dc, _ax, _ay, _userHdg - hdg, true);
+            drawMe(dc, ax, ay, _userHdg - hdg, true);
         }
+    }
+
+    // Full Remaining Journey overview: north-up fit of everything left from
+    // current position through all remaining legs to the final destination.
+    private function drawOverviewMap(dc as Graphics.Dc, fix as Boolean, curLat as Double, curLon as Double, path as NavPath?) as Void {
+        var minLat = curLat;
+        var maxLat = curLat;
+        var minLon = curLon;
+        var maxLon = curLon;
+        var endLat = curLat;
+        var endLon = curLon;
+
+        var curPts = [] as Array<Array<Double>>;
+        if (path != null && path.size() >= 2) {
+            var kx = path.kx;
+            var startI = (_seg > 0) ? _seg : 0;
+            if (fix && _perp < 25.0f) {
+                curPts.add([curLat, curLon] as Array<Double>);
+                startI = _seg + 1;
+            }
+            for (var i = startI; i < path.size(); i++) {
+                var la = path.lat0 + (path.ys[i] / NavLogic.M_PER_DEG_LAT).toDouble();
+                var lo = path.lon0 + (path.xs[i] / kx).toDouble();
+                curPts.add([la, lo] as Array<Double>);
+                if (la < minLat) { minLat = la; }
+                if (la > maxLat) { maxLat = la; }
+                if (lo < minLon) { minLon = lo; }
+                if (lo > maxLon) { maxLon = lo; }
+                endLat = la;
+                endLon = lo;
+            }
+        }
+        for (var r = 0; r < _remLegs.size(); r++) {
+            var legPts = _remLegs[r][1] as Array<Array<Double>>;
+            for (var k = 0; k < legPts.size(); k++) {
+                var la2 = legPts[k][0];
+                var lo2 = legPts[k][1];
+                if (la2 < minLat) { minLat = la2; }
+                if (la2 > maxLat) { maxLat = la2; }
+                if (lo2 < minLon) { minLon = lo2; }
+                if (lo2 > maxLon) { maxLon = lo2; }
+                endLat = la2;
+                endLon = lo2;
+            }
+        }
+
+        var ovLat = (minLat + maxLat) / 2.0d;
+        var ovLon = (minLon + maxLon) / 2.0d;
+        var kxOv = (NavLogic.M_PER_DEG_LAT * Math.cos(ovLat * Math.PI / 180.0d)).toFloat();
+        var spanM_E = ((maxLon - minLon) * kxOv).toFloat();
+        var spanM_N = ((maxLat - minLat) * NavLogic.M_PER_DEG_LAT).toFloat();
+        if (spanM_E < 80.0f) { spanM_E = 80.0f; }
+        if (spanM_N < 80.0f) { spanM_N = 80.0f; }
+
+        // Keep the fitted route comfortably clear of top chip, bottom strip and right buttons.
+        var availW = (_w * 54) / 100.0f;
+        var availH = (_h * 42) / 100.0f;
+        var mppE = spanM_E / availW;
+        var mppN = spanM_N / availH;
+        var ovMpp = (mppE > mppN) ? mppE : mppN;
+        var baseMpp = framePixelScale(ovLat);
+        var ovZoom = (ovMpp > 0.01f) ? (baseMpp / ovMpp) : 1.0f;
+        if (ovZoom > 1.5f) {
+            ovZoom = 1.5f;
+            ovMpp = baseMpp / ovZoom;
+        }
+
+        // Shift horizontal center slightly left so the right-edge buttons never cover the route.
+        var ox = (_w * 46) / 100;
+        var oy = (_h * 52) / 100;
+        _drawHdg = 0.0f;
+        _labView = false;
+        _labDrawn = 0;
+
+        // Draw vector streets when scale is legible (down to ~2.5 km overview).
+        if (corridor.size() > 0 && ovZoom >= 0.14f) {
+            var vr = (_w < _h ? _w : _h) / 2;
+            corridor.draw(dc, Corridor.worldX(ovLon), Corridor.worldY(ovLat), 0.0f, ox, oy, _w / 2, _h / 2, vr + 4, ovZoom);
+        }
+
+        // Draw future legs first (each in its real TfL/mode colour), then current leg on top.
+        var interchanges = [] as Array<Array<Number>>;
+        for (var r2 = 0; r2 < _remLegs.size(); r2++) {
+            var col = _remLegs[r2][0] as Number;
+            var lpts = _remLegs[r2][1] as Array<Array<Double>>;
+            var spts = [] as Array<Array<Number>>;
+            for (var k2 = 0; k2 < lpts.size(); k2++) {
+                spts.add(toScreenAt(lpts[k2][0], lpts[k2][1], ovLat, ovLon, 0.0f, ovMpp, ox, oy));
+            }
+            if (spts.size() >= 2) {
+                interchanges.add(spts[0]);
+                for (var p2 = 0; p2 < 2; p2++) {
+                    dc.setPenWidth(p2 == 0 ? 9 : 5);
+                    dc.setColor(p2 == 0 ? C_ROUTE_CASE : col, Graphics.COLOR_TRANSPARENT);
+                    for (var j2 = 1; j2 < spts.size(); j2++) {
+                        dc.drawLine(spts[j2 - 1][0], spts[j2 - 1][1], spts[j2][0], spts[j2][1]);
+                    }
+                }
+            }
+        }
+
+        if (curPts.size() >= 2) {
+            var cSpts = [] as Array<Array<Number>>;
+            for (var ci = 0; ci < curPts.size(); ci++) {
+                cSpts.add(toScreenAt(curPts[ci][0], curPts[ci][1], ovLat, ovLon, 0.0f, ovMpp, ox, oy));
+            }
+            for (var p1 = 0; p1 < 2; p1++) {
+                dc.setPenWidth(p1 == 0 ? 10 : 6);
+                dc.setColor(p1 == 0 ? C_ROUTE_CASE : C_ROUTE, Graphics.COLOR_TRANSPARENT);
+                for (var j1 = 1; j1 < cSpts.size(); j1++) {
+                    dc.drawLine(cSpts[j1 - 1][0], cSpts[j1 - 1][1], cSpts[j1][0], cSpts[j1][1]);
+                }
+            }
+        }
+        dc.setPenWidth(1);
+
+        // Interchange dots between legs
+        for (var ic = 0; ic < interchanges.size(); ic++) {
+            var ip = interchanges[ic];
+            dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+            dc.fillCircle(ip[0], ip[1], 6);
+            dc.setColor(C_BANNER, Graphics.COLOR_TRANSPARENT);
+            dc.fillCircle(ip[0], ip[1], 3);
+        }
+
+        // Destination pin (green bullseye)
+        var ep = toScreenAt(endLat, endLon, ovLat, ovLon, 0.0f, ovMpp, ox, oy);
+        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+        dc.fillCircle(ep[0], ep[1], 9);
+        dc.setColor(C_OK, Graphics.COLOR_TRANSPARENT);
+        dc.fillCircle(ep[0], ep[1], 6);
+
+        // Current position marker (blue dot or directional arrow)
+        var mp = toScreenAt(curLat, curLon, ovLat, ovLon, 0.0f, ovMpp, ox, oy);
+        if (fix) {
+            drawMe(dc, mp[0], mp[1], _userHdg, true);
+        } else {
+            dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
+            dc.fillCircle(mp[0], mp[1], 8);
+            dc.setColor(C_ME, Graphics.COLOR_TRANSPARENT);
+            dc.fillCircle(mp[0], mp[1], 5);
+        }
+    }
+
+    // Compact right-edge map controls: Full Remaining Journey / Recenter, + and -.
+    private function drawZoomControls(dc as Graphics.Dc) as Void {
+        if (!System.getDeviceSettings().isTouchScreen || !canPan()) {
+            return;
+        }
+        var r = _zoomBtnR;
+        drawFitRecenterButton(dc, _zoomBtnX, _fitBtnY, r, isOffCenter());
+        if (!canZoom()) {
+            return;
+        }
+        var canIn = _overview || (_zoomIdx + 1 < _zoomLevels.size());
+        var canOut = !_overview && (_zoomIdx > 0);
+        drawZoomButton(dc, _zoomBtnX, _zoomPlusY, r, true, canIn);
+        drawZoomButton(dc, _zoomBtnX, _zoomMinusY, r, false, canOut);
+    }
+
+    // Top button: full-screen brackets when following live nav; highlighted
+    // recenter crosshair when showing full journey, panned, or zoomed.
+    private function drawFitRecenterButton(dc as Graphics.Dc, cx as Number, cy as Number, r as Number, active as Boolean) as Void {
+        dc.setColor(active ? C_ROUTE : C_BANNER, Graphics.COLOR_TRANSPARENT);
+        dc.fillCircle(cx, cy, r);
+        dc.setPenWidth(2);
+        dc.setColor(active ? Graphics.COLOR_WHITE : C_ROUTE, Graphics.COLOR_TRANSPARENT);
+        dc.drawCircle(cx, cy, r);
+        var fg = active ? C_BANNER : Graphics.COLOR_WHITE;
+        dc.setColor(fg, Graphics.COLOR_TRANSPARENT);
+        if (active) {
+            // Recenter crosshair target
+            var cr = (r * 38) / 100;
+            var arm = (r * 62) / 100;
+            dc.drawCircle(cx, cy, cr);
+            dc.drawLine(cx - arm, cy, cx - cr, cy);
+            dc.drawLine(cx + cr, cy, cx + arm, cy);
+            dc.drawLine(cx, cy - arm, cx, cy - cr);
+            dc.drawLine(cx, cy + cr, cx, cy + arm);
+            dc.fillCircle(cx, cy, 2);
+        } else {
+            // Full-screen 4-corner expand brackets
+            var d = (r * 44) / 100;
+            var k = (r * 24) / 100;
+            if (k < 4) { k = 4; }
+            dc.drawLine(cx - d, cy - d, cx - d + k, cy - d);
+            dc.drawLine(cx - d, cy - d, cx - d, cy - d + k);
+            dc.drawLine(cx + d, cy - d, cx + d - k, cy - d);
+            dc.drawLine(cx + d, cy - d, cx + d, cy - d + k);
+            dc.drawLine(cx - d, cy + d, cx - d + k, cy + d);
+            dc.drawLine(cx - d, cy + d, cx - d, cy + d - k);
+            dc.drawLine(cx + d, cy + d, cx + d - k, cy + d);
+            dc.drawLine(cx + d, cy + d, cx + d, cy + d - k);
+        }
+        dc.setPenWidth(1);
+    }
+
+    private function drawZoomButton(dc as Graphics.Dc, cx as Number, cy as Number, r as Number, isPlus as Boolean, enabled as Boolean) as Void {
+        dc.setColor(C_BANNER, Graphics.COLOR_TRANSPARENT);
+        dc.fillCircle(cx, cy, r);
+        dc.setPenWidth(2);
+        dc.setColor(enabled ? C_ROUTE : 0x334155, Graphics.COLOR_TRANSPARENT);
+        dc.drawCircle(cx, cy, r);
+        var arm = (r * 45) / 100;
+        dc.setColor(enabled ? Graphics.COLOR_WHITE : 0x475569, Graphics.COLOR_TRANSPARENT);
+        dc.drawLine(cx - arm, cy, cx + arm, cy);
+        if (isPlus) {
+            dc.drawLine(cx, cy - arm, cx, cy + arm);
+        }
+        dc.setPenWidth(1);
     }
 
     // Street-name candidates, most useful first:
@@ -1458,6 +1953,16 @@ class NavigateView extends WatchUi.View {
 
     // The note chip under the guidance chip: one at a time, most urgent first.
     private function walkNote() as Array? {
+        if (_overview) {
+            return ["Full journey · Tap to recenter", C_ROUTE];
+        }
+        if (isPanned()) {
+            var zTxt = isZoomed() ? (" · " + zoomLabel()) : "";
+            return ["Tap to re-center" + zTxt, C_ROUTE];
+        }
+        if (isZoomed()) {
+            return ["Zoom " + zoomLabel() + " · Tap to reset", C_ROUTE];
+        }
         var fix = _gps.hasGoodFix(System.getTimer());
         var backMode = _rerouteOffline && _backDist > 0.0f && !_rerouting;
         if (_rerouting) {
@@ -2011,41 +2516,155 @@ class NavigateView extends WatchUi.View {
     }
 }
 
-class NavigateDelegate extends WatchUi.BehaviorDelegate {
+// Uses InputDelegate (not BehaviorDelegate) so screen taps reach onTap(evt)
+// with exact coordinates instead of being swallowed by BehaviorDelegate.onSelect().
+class NavigateDelegate extends WatchUi.InputDelegate {
     private var _view as NavigateView;
+    private var _dragX as Number = 0;
+    private var _dragY as Number = 0;
+    private var _dragStartX as Number = 0;
+    private var _dragStartY as Number = 0;
+    private var _dragging as Boolean = false;
+    private var _dragMoved as Boolean = false;
+    private var _dragOnBtn as Boolean = false;
 
     function initialize(view as NavigateView) {
-        BehaviorDelegate.initialize();
+        InputDelegate.initialize();
         _view = view;
     }
 
-    // Tap anywhere: toggle the next-turn preview in the bottom strip.
+    // Touch drag on walking map: pan smoothly in any direction (8 px deadzone so
+    // tiny wrist wiggles while tapping map buttons never accidentally pan).
+    function onDrag(evt as WatchUi.DragEvent) as Boolean {
+        if (!_view.canPan()) {
+            return false;
+        }
+        var type = evt.getType();
+        var c = evt.getCoordinates();
+        var x = c[0];
+        var y = c[1];
+        if (type == WatchUi.DRAG_TYPE_START) {
+            _dragX = x;
+            _dragY = y;
+            _dragStartX = x;
+            _dragStartY = y;
+            _dragging = true;
+            _dragMoved = false;
+            _dragOnBtn = _view.isOnZoomButton(c);
+            return true;
+        }
+        if (type == WatchUi.DRAG_TYPE_CONTINUE && _dragging) {
+            if (!_dragMoved) {
+                var tdx = x - _dragStartX;
+                var tdy = y - _dragStartY;
+                if (tdx * tdx + tdy * tdy < 64) {
+                    return true;
+                }
+                if (_dragOnBtn) {
+                    return true;
+                }
+                _dragMoved = true;
+                _dragX = _dragStartX;
+                _dragY = _dragStartY;
+            }
+            var dx = x - _dragX;
+            var dy = y - _dragY;
+            if (dx != 0 || dy != 0) {
+                _dragX = x;
+                _dragY = y;
+                _view.panBy(dx, dy);
+            }
+            return true;
+        }
+        if (type == WatchUi.DRAG_TYPE_STOP) {
+            var was = _dragging;
+            var moved = _dragMoved;
+            var onBtn = _dragOnBtn;
+            var sx = _dragStartX;
+            var sy = _dragStartY;
+            _dragging = false;
+            _dragMoved = false;
+            _dragOnBtn = false;
+            if (was && !moved && onBtn) {
+                _view.handleMapTap([sx, sy] as Array<Number>);
+            }
+            return was;
+        }
+        return false;
+    }
+
+    // Tap right-edge buttons (Full Journey/Recenter, +, -), or recenter if
+    // off-center/overview, else toggle next-turn preview.
     function onTap(evt as WatchUi.ClickEvent) as Boolean {
         if (_view.isArrived()) {
             _view.exitApp();
             return true;
         }
-        _view.togglePreview();
-        return true;
-    }
-
-    function onSelect() as Boolean {
-        if (_view.isArrived()) {
-            _view.exitApp();
+        var c = evt.getCoordinates();
+        if (_view.handleMapTap(c)) {
+            return true;
+        }
+        if (_view.isOffCenter()) {
+            _view.recenter();
             return true;
         }
         _view.togglePreview();
         return true;
     }
 
-    // Swipe up / down: next / previous leg (e.g. already on the train).
-    function onNextPage() as Boolean {
-        _view.manualLeg(1);
-        return true;
+    // Swipe on transit legs switches legs (or pops back on swipe right).
+    // On walking legs, onDrag owns panning so accidental swipes don't skip legs.
+    function onSwipe(evt as WatchUi.SwipeEvent) as Boolean {
+        if (_view.canPan()) {
+            return true;
+        }
+        var dir = evt.getDirection();
+        if (dir == WatchUi.SWIPE_UP) {
+            _view.manualLeg(1);
+            return true;
+        }
+        if (dir == WatchUi.SWIPE_DOWN) {
+            _view.manualLeg(-1);
+            return true;
+        }
+        if (dir == WatchUi.SWIPE_RIGHT) {
+            WatchUi.popView(WatchUi.SLIDE_RIGHT);
+            return true;
+        }
+        return false;
     }
 
-    function onPreviousPage() as Boolean {
-        _view.manualLeg(-1);
-        return true;
+    // Physical buttons: Start/Enter, Back, Up/Down leg switching.
+    function onKey(evt as WatchUi.KeyEvent) as Boolean {
+        var k = evt.getKey();
+        if (k == WatchUi.KEY_ENTER || k == WatchUi.KEY_START) {
+            if (_view.isArrived()) {
+                _view.exitApp();
+                return true;
+            }
+            if (_view.isOffCenter()) {
+                _view.recenter();
+                return true;
+            }
+            _view.togglePreview();
+            return true;
+        }
+        if (k == WatchUi.KEY_ESC) {
+            if (_view.isOffCenter()) {
+                _view.recenter();
+                return true;
+            }
+            WatchUi.popView(WatchUi.SLIDE_RIGHT);
+            return true;
+        }
+        if (k == WatchUi.KEY_DOWN) {
+            _view.manualLeg(1);
+            return true;
+        }
+        if (k == WatchUi.KEY_UP) {
+            _view.manualLeg(-1);
+            return true;
+        }
+        return false;
     }
 }

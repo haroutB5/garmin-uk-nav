@@ -1,5 +1,6 @@
 import { haversineMeters, parseLatLon, round5 } from '../geo.js';
 import type { Coord } from '../types.js';
+import { isCategoryQuery, searchLocalTilePois } from './localPoi.js';
 import { cleanStopName } from './tfl.js';
 
 export interface GeocodedPlace {
@@ -210,6 +211,7 @@ async function searchNominatim(
   query: string,
   fetchImpl: typeof fetch,
   near: Coord | null,
+  radiusM = NEAR_RADIUS_M,
 ): Promise<Array<{ item: NominatimItem; coord: Coord }>> {
   try {
     const url = new URL('https://nominatim.openstreetmap.org/search');
@@ -217,8 +219,8 @@ async function searchNominatim(
     url.searchParams.set('countrycodes', 'gb');
     url.searchParams.set('q', query);
     if (near) {
-      url.searchParams.set('limit', '5');
-      url.searchParams.set('viewbox', viewboxAround(near, NEAR_RADIUS_M));
+      url.searchParams.set('limit', '10');
+      url.searchParams.set('viewbox', viewboxAround(near, radiusM));
       url.searchParams.set('bounded', '1');
     } else {
       url.searchParams.set('limit', '1');
@@ -278,9 +280,11 @@ export async function geocodeUK(
     };
   }
 
-  // 1. Postcodes.io for exact UK postcodes (fast, free, authoritative)
-  if (isUkPostcode(query)) {
-    const cleanPc = query.replace(/\s+/g, '').toUpperCase();
+  // 1. Postcodes.io for exact UK postcodes, OR addresses containing an embedded UK postcode
+  //    (e.g. "55 Edridge Road, CR0 1EG") so start/end points NEVER hallucinate into another town.
+  const embeddedPc = query.match(UK_POSTCODE_RE)?.[1] ?? null;
+  if (isUkPostcode(query) || embeddedPc) {
+    const cleanPc = (embeddedPc ?? query).replace(/\s+/g, '').toUpperCase();
     try {
       const res = await fetchImpl(
         `https://api.postcodes.io/postcodes/${encodeURIComponent(cleanPc)}`,
@@ -302,13 +306,26 @@ export async function geocodeUK(
           typeof json.result.latitude === 'number' &&
           typeof json.result.longitude === 'number'
         ) {
-          const pc = json.result.postcode ?? query.toUpperCase();
+          const pcCoord: Coord = [round5(json.result.latitude), round5(json.result.longitude)];
+          const pc = json.result.postcode ?? cleanPc;
           const area = json.result.admin_ward || json.result.admin_district;
-          return {
-            lat: round5(json.result.latitude),
-            lon: round5(json.result.longitude),
-            label: area ? `${pc}, ${area}` : pc,
-          };
+          if (isUkPostcode(query)) {
+            return {
+              lat: pcCoord[0],
+              lon: pcCoord[1],
+              label: area ? `${pc}, ${area}` : pc,
+            };
+          }
+          // Full street + postcode (e.g. "55 Edridge Road, CR0 1EG"): try bounded Nominatim
+          // right around the postcode centroid for building-level precision, else use centroid.
+          const tight = await searchNominatim(query, fetchImpl, pcCoord, 1500);
+          const bestTight = tight
+            .filter((o) => haversineMeters(pcCoord, o.coord) <= 1500)
+            .sort((a, b) => haversineMeters(pcCoord, a.coord) - haversineMeters(pcCoord, b.coord))[0];
+          if (bestTight) {
+            return place(bestTight.coord, query);
+          }
+          return place(pcCoord, query);
         }
       }
     } catch {
@@ -316,21 +333,42 @@ export async function geocodeUK(
     }
   }
 
-  // 2. Near the caller: TfL stations, then OSM places, then TfL bus stops (all within 50 km).
+  // 2. Near the caller: TfL stations, local 4.5 km OpenFreeMap POIs (closest-first!),
+  //    then distance-sorted Nominatim within 50 km, then TfL bus stops.
   const near = options.near ?? null;
   let weakNear: GeocodedPlace | null = null;
   if (near) {
     const isNear = (c: Coord) => haversineMeters(near, c) <= NEAR_RADIUS_M;
-    const [tfl, osm] = await Promise.all([
-      searchTflStopPoints(query, options.tflAppKey ?? '', fetchImpl),
-      searchNominatim(query, fetchImpl, near),
+    const isCat = isCategoryQuery(query);
+    const [tfl, localPois, osm] = await Promise.all([
+      isCat ? Promise.resolve([]) : searchTflStopPoints(query, options.tflAppKey ?? '', fetchImpl),
+      searchLocalTilePois(query, near, fetchImpl, 5),
+      isCat ? Promise.resolve([]) : searchNominatim(query, fetchImpl, near),
     ]);
     const tflNear = tfl.filter((t) => isNear(t.coord));
-    const osmNear = osm.filter((o) => isNear(o.coord));
+    const osmNear = osm
+      .filter((o) => isNear(o.coord))
+      .sort((a, b) => haversineMeters(near, a.coord) - haversineMeters(near, b.coord));
 
-    const station = tflNear.find((t) => isStationMatch(t.match));
+    // Only let a TfL station win over a local shop/cafe when the station name genuinely matches!
+    const normQ = normalizePlaceName(stripStationSuffix(query));
+    const station = tflNear.find((t) => {
+      if (!isStationMatch(t.match)) return false;
+      const sn = normalizePlaceName(cleanStopName(t.match.name));
+      return sn === normQ || sn.startsWith(normQ) || normQ.startsWith(sn);
+    });
     if (station) {
       return place(station.coord, cleanStopName(station.match.name) || query);
+    }
+
+    // Closest local OpenFreeMap POI (shops, supermarkets, coffee shops, cafes, chains)
+    if (localPois.length > 0) {
+      const best = localPois[0]!;
+      const label =
+        best.road && !best.name.toLowerCase().includes(best.road.toLowerCase())
+          ? `${best.name}, ${best.road}`
+          : best.name;
+      return place([best.lat, best.lon], label);
     }
 
     for (const o of osmNear) {

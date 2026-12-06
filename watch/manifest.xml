@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <iq:manifest version="3" xmlns:iq="http://www.garmin.com/xml/connectiq">
-    <iq:application id="a8f3d920-6b4e-4c12-9e7a-3d5c8f10b2e4" version="0.3.5" type="watch-app" name="@Strings.AppName" entry="UkNavApp" launcherIcon="@Drawables.LauncherIcon" minApiLevel="4.0.0">
+    <iq:application id="a8f3d920-6b4e-4c12-9e7a-3d5c8f10b2e4" version="0.4.1" type="watch-app" name="@Strings.AppName" entry="UkNavApp" launcherIcon="@Drawables.LauncherIcon" minApiLevel="4.0.0">
         <iq:products>
             <iq:product id="venu3"/>
             <iq:product id="venu3s"/>

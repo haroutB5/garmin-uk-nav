@@ -73,6 +73,7 @@ export function enforceNearbyBudget(res: NearbyResponse): NearbyResponse {
 
 export function enforcePlanBudget(res: PlanResponse): PlanResponse {
   const out: PlanResponse = {
+    ...(res.from ? { from: trunc(res.from, 40) } : {}),
     to: trunc(res.to, 40),
     opts: res.opts.slice(0, 3).map((o) => ({
       ...o,

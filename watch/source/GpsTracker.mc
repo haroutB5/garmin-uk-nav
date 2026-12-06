@@ -156,7 +156,8 @@ class GpsTracker {
     }
 
     private function applyInfo(info as Position.Info) as Void {
-        accuracy = info.accuracy;
+        var acc = info.accuracy;
+        accuracy = (acc != null) ? acc : Position.QUALITY_NOT_AVAILABLE;
         var pos = info.position;
         if (pos != null && accuracy != Position.QUALITY_NOT_AVAILABLE) {
             var deg = pos.toDegrees();

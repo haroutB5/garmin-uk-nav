@@ -20,7 +20,7 @@ export const CELL_Z = Number(process.env.CORRIDOR_CELL_Z ?? 17);
 const SRC_Z = 14;
 const SUB = 1 << (CELL_Z - SRC_Z); // 4 x 4 cells per source tile
 export const CELL_PX = 256 << (17 - CELL_Z); // z17 pixels per cell
-export const CORRIDOR_BUFFER_M = Number(process.env.CORRIDOR_BUFFER_M ?? 150);
+export const CORRIDOR_BUFFER_M = Number(process.env.CORRIDOR_BUFFER_M ?? 220);
 export const CORRIDOR_PAGE_BYTES = 14 * 1024; // = BYTE_BUDGETS.corridorPage
 const SIMPLIFY_PX = Number(process.env.CORRIDOR_EPS ?? 1.5);
 /** Label lines only place text, so they are simplified harder. */

@@ -6,6 +6,7 @@ import type {
   Departure,
   NearbyStop,
   PlanMode,
+  RoutePref,
   StoredLegGeo,
   TransitMode,
   TripLeg,
@@ -18,6 +19,11 @@ export interface PlannedRouteCandidate {
   mins: number;
   eta: string;
   dep: string;
+  /** Parsed epoch ms (best-effort) for comparing exact arrival order across TfL strategies. */
+  arrMs?: number;
+  depMs?: number;
+  /** Optional Citymapper-style highlight tag ("Fastest", "Direct", "Less walk"). */
+  tag?: string;
   walkM: number;
   disr: string | null;
   legs: TripLeg[];
@@ -290,33 +296,17 @@ function parseTflLineString(raw: string | undefined): Coord[] {
   }
 }
 
-export async function planTflJourney(
-  fromCoord: Coord,
+function parseTflIsoMs(iso: string | undefined): number | undefined {
+  if (!iso) return undefined;
+  const d = new Date(iso.trim());
+  return Number.isNaN(d.getTime()) ? undefined : d.getTime();
+}
+
+function parseTflJourneys(
+  journeys: NonNullable<TflJourneyResponse['journeys']>,
   fromLabel: string,
-  toCoord: Coord,
   toLabel: string,
-  mode: PlanMode,
-  appKey: string,
-  fetchImpl: typeof fetch = fetch,
-): Promise<PlannedRouteCandidate[]> {
-  const fromStr = `${round5(fromCoord[0])},${round5(fromCoord[1])}`;
-  const toStr = `${round5(toCoord[0])},${round5(toCoord[1])}`;
-  const url = new URL(
-    `https://api.tfl.gov.uk/Journey/JourneyResults/${encodeURIComponent(fromStr)}/to/${encodeURIComponent(toStr)}`,
-  );
-  if (mode === 'walk') {
-    url.searchParams.set('mode', 'walking');
-  } else if (mode === 'cycle') {
-    url.searchParams.set('mode', 'cycle');
-  }
-  url.searchParams.set('nationalSearch', 'true');
-  appendTflKey(url, appKey);
-
-  const res = await fetchImpl(url.toString(), { signal: AbortSignal.timeout(9000) });
-  if (!res.ok) return [];
-
-  const data = (await res.json()) as TflJourneyResponse;
-  const journeys = (data.journeys ?? []).slice(0, 3);
+): PlannedRouteCandidate[] {
   const candidates: PlannedRouteCandidate[] = [];
 
   for (const j of journeys) {
@@ -440,6 +430,8 @@ export async function planTflJourney(
       mins: Math.max(1, Math.round(j.duration ?? legs.reduce((a, b) => a + b.mins, 0))),
       dep: formatHHMM(j.startDateTime),
       eta: formatHHMM(j.arrivalDateTime),
+      arrMs: parseTflIsoMs(j.arrivalDateTime),
+      depMs: parseTflIsoMs(j.startDateTime),
       walkM,
       disr: firstDisr,
       legs,
@@ -448,4 +440,225 @@ export async function planTflJourney(
   }
 
   return candidates;
+}
+
+function transitSignature(c: PlannedRouteCandidate): string {
+  const tLegs = c.legs.filter((l) => l.m !== 'walk' && l.m !== 'cycle');
+  if (tLegs.length === 0) return 'walk-only';
+  return tLegs.map((l) => `${l.m}:${l.ln.toLowerCase()}`).join('|');
+}
+
+function transitLegCount(c: PlannedRouteCandidate): number {
+  return c.legs.filter((l) => l.m !== 'walk' && l.m !== 'cycle').length;
+}
+
+function effectiveArrivalMins(c: PlannedRouteCandidate, baseArrMs: number | null): number {
+  // Prefer relative arrival delta against the earliest candidate arrival so TfL naive local timestamps
+  // and server UTC clock never skew wait times; fall back to duration.
+  if (c.arrMs !== undefined && baseArrMs !== null) {
+    return Math.round((c.arrMs - baseArrMs) / 60000);
+  }
+  return c.mins;
+}
+
+function scoreCandidate(
+  c: PlannedRouteCandidate,
+  baseArrMs: number | null,
+  pref: RoutePref,
+): number {
+  const tLegs = c.legs.filter((l) => l.m !== 'walk' && l.m !== 'cycle');
+  const transfers = Math.max(0, tLegs.length - 1);
+  const hasBusFeeder = tLegs.length >= 2 && tLegs.some((l) => l.m === 'bus');
+  const arrDelta = effectiveArrivalMins(c, baseArrMs);
+  // Blend actual arrival earliness (75%) with active travel time (25%), just like Citymapper
+  const timeTerm = baseArrMs !== null ? arrDelta * 0.75 + c.mins * 0.25 : c.mins;
+  const disrPen = c.disr ? 4.5 : 0;
+
+  if (pref === 'direct') {
+    return timeTerm + transfers * 11 + (hasBusFeeder ? 4 : 0) + Math.max(0, (c.walkM - 1500) / 250) + disrPen;
+  }
+  if (pref === 'lesswalk') {
+    return timeTerm + c.walkM / 95 + transfers * 2 + disrPen;
+  }
+  // Classic Citymapper: fastest arrival + penalize extra transfers & unnecessary feeder buses & excessive walks
+  return timeTerm + transfers * 4 + (hasBusFeeder ? 3.5 : 0) + Math.max(0, (c.walkM - 1300) / 220) + disrPen;
+}
+
+/**
+ * Deduplicates identical transit-line patterns (keeping the earliest arrival for each),
+ * ranks candidates with Citymapper-style scoring, and ensures diverse top-3 options
+ * (Fastest, Direct / 0-transfer when competitive, and Less walk when meaningful).
+ */
+export function optimizeTransitCandidates(
+  raw: PlannedRouteCandidate[],
+  pref: RoutePref = 'classic',
+): PlannedRouteCandidate[] {
+  if (raw.length <= 1) return raw;
+
+  const arrTimes = raw.map((c) => c.arrMs).filter((t): t is number => typeof t === 'number');
+  const earliestArrMs = arrTimes.length > 0 ? Math.min(...arrTimes) : null;
+
+  // 1. Deduplicate identical transit signatures (e.g. two Thameslink departures 15m apart)
+  const bestBySig = new Map<string, PlannedRouteCandidate>();
+  for (const c of raw) {
+    const sig = transitSignature(c);
+    const prev = bestBySig.get(sig);
+    if (!prev) {
+      bestBySig.set(sig, c);
+      continue;
+    }
+    const prevScore = scoreCandidate(prev, earliestArrMs, pref);
+    const curScore = scoreCandidate(c, earliestArrMs, pref);
+    if (curScore < prevScore) {
+      bestBySig.set(sig, c);
+    }
+  }
+
+  const unique = Array.from(bestBySig.values()).sort(
+    (a, b) => scoreCandidate(a, earliestArrMs, pref) - scoreCandidate(b, earliestArrMs, pref),
+  );
+  if (unique.length === 0) return [];
+
+  // Identify benchmark candidates for diversity & Citymapper badges
+  const fastest = [...unique].sort((a, b) => {
+    const da = effectiveArrivalMins(a, earliestArrMs);
+    const db = effectiveArrivalMins(b, earliestArrMs);
+    if (da !== db) return da - db;
+    return a.mins - b.mins;
+  })[0]!;
+  const fastestArr = effectiveArrivalMins(fastest, earliestArrMs);
+
+  const directCand = unique.find(
+    (c) => transitLegCount(c) === 1 && effectiveArrivalMins(c, earliestArrMs) <= fastestArr + 14,
+  );
+  const lessWalkCand = [...unique]
+    .filter((c) => effectiveArrivalMins(c, earliestArrMs) <= fastestArr + 14)
+    .sort((a, b) => a.walkM - b.walkM)[0];
+
+  const picked: PlannedRouteCandidate[] = [];
+  const pickedSigs = new Set<string>();
+  const add = (c: PlannedRouteCandidate | undefined) => {
+    if (!c || picked.length >= 3) return;
+    const sig = transitSignature(c);
+    if (pickedSigs.has(sig)) return;
+    pickedSigs.add(sig);
+    picked.push(c);
+  };
+
+  // Pick best overall first
+  add(unique[0]);
+
+  if (pref === 'classic') {
+    // Guarantee the direct 0-transfer option if competitive
+    if (directCand) add(directCand);
+    // Guarantee the earliest arrival option if not already picked
+    add(fastest);
+    // Guarantee a meaningfully lower-walk option if there is still a slot
+    if (lessWalkCand && picked[0] && lessWalkCand.walkM <= picked[0].walkM - 350) {
+      add(lessWalkCand);
+    }
+  }
+
+  // Fill remaining slots up to 3 in ranked score order
+  for (const c of unique) {
+    add(c);
+    if (picked.length >= 3) break;
+  }
+
+  // Re-sort the final 3 cleanly by score and apply concise badges
+  picked.sort((a, b) => scoreCandidate(a, earliestArrMs, pref) - scoreCandidate(b, earliestArrMs, pref));
+  const minWalk = Math.min(...picked.map((c) => c.walkM));
+  const maxWalk = Math.max(...picked.map((c) => c.walkM));
+  const minArr = Math.min(...picked.map((c) => effectiveArrivalMins(c, earliestArrMs)));
+
+  for (const c of picked) {
+    const isDirect = transitLegCount(c) === 1;
+    const isFastest = effectiveArrivalMins(c, earliestArrMs) === minArr;
+    const isLessWalk = c.walkM === minWalk && maxWalk - minWalk >= 350;
+    if (isDirect && isFastest) {
+      c.tag = 'Direct · Fastest';
+    } else if (isFastest) {
+      c.tag = 'Fastest';
+    } else if (isDirect) {
+      c.tag = 'Direct';
+    } else if (isLessWalk) {
+      c.tag = 'Less walk';
+    }
+  }
+
+  return picked;
+}
+
+async function fetchTflStrategy(
+  fromStr: string,
+  toStr: string,
+  params: Record<string, string>,
+  appKey: string,
+  fetchImpl: typeof fetch,
+): Promise<NonNullable<TflJourneyResponse['journeys']>> {
+  const url = new URL(
+    `https://api.tfl.gov.uk/Journey/JourneyResults/${encodeURIComponent(fromStr)}/to/${encodeURIComponent(toStr)}`,
+  );
+  url.searchParams.set('nationalSearch', 'true');
+  for (const [k, v] of Object.entries(params)) {
+    url.searchParams.set(k, v);
+  }
+  appendTflKey(url, appKey);
+  try {
+    const res = await fetchImpl(url.toString(), { signal: AbortSignal.timeout(8500) });
+    if (!res.ok) return [];
+    const data = (await res.json()) as TflJourneyResponse;
+    return data.journeys ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export async function planTflJourney(
+  fromCoord: Coord,
+  fromLabel: string,
+  toCoord: Coord,
+  toLabel: string,
+  mode: PlanMode,
+  appKey: string,
+  fetchImpl: typeof fetch = fetch,
+  pref: RoutePref = 'classic',
+): Promise<PlannedRouteCandidate[]> {
+  const fromStr = `${round5(fromCoord[0])},${round5(fromCoord[1])}`;
+  const toStr = `${round5(toCoord[0])},${round5(toCoord[1])}`;
+
+  if (mode === 'walk' || mode === 'cycle') {
+    const journeys = await fetchTflStrategy(
+      fromStr,
+      toStr,
+      { mode: mode === 'walk' ? 'walking' : 'cycle' },
+      appKey,
+      fetchImpl,
+    );
+    return parseTflJourneys(journeys.slice(0, 3), fromLabel, toLabel);
+  }
+
+  // Citymapper-style parallel TfL fan-out:
+  // 1) Rail/Tube-first (fast walk) catches direct trains & fastest tube links without unnecessary feeder buses.
+  // 2) All modes (fast walk) catches genuinely faster bus combos and bus-only trips.
+  // 3) Least interchange / least walking catches 0-transfer and low-walk alternatives.
+  const railModes = 'tube,national-rail,overground,elizabeth-line,dlr,tram';
+  const strategies: Array<Record<string, string>> =
+    pref === 'lesswalk'
+      ? [
+          { journeyPreference: 'LeastWalking', useRealTimeLiveArrivals: 'true' },
+          { journeyPreference: 'LeastTime', walkingSpeed: 'average', useRealTimeLiveArrivals: 'true' },
+          { mode: railModes, journeyPreference: 'LeastInterchange', walkingSpeed: 'fast', useRealTimeLiveArrivals: 'true' },
+        ]
+      : [
+          { mode: railModes, journeyPreference: 'LeastTime', walkingSpeed: 'fast', useRealTimeLiveArrivals: 'true' },
+          { journeyPreference: 'LeastTime', walkingSpeed: 'fast', useRealTimeLiveArrivals: 'true' },
+          { mode: railModes, journeyPreference: 'LeastInterchange', walkingSpeed: 'fast', useRealTimeLiveArrivals: 'true' },
+        ];
+
+  const batches = await Promise.all(
+    strategies.map((p) => fetchTflStrategy(fromStr, toStr, p, appKey, fetchImpl)),
+  );
+  const allCandidates = batches.flatMap((j) => parseTflJourneys(j, fromLabel, toLabel));
+  return optimizeTransitCandidates(allCandidates, pref);
 }

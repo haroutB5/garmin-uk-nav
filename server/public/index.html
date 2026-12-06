@@ -140,6 +140,7 @@
     }
 
     .field {
+      position: relative;
       display: flex;
       flex-direction: column;
       gap: 5px;
@@ -190,6 +191,183 @@
 
     #placeList {
       margin-bottom: 8px;
+    }
+
+    .slot-fieldset {
+      border: 0;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .slot-fieldset legend {
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 600;
+      padding: 0;
+      margin-bottom: 2px;
+    }
+
+    .slot-radios {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+
+    .slot-option {
+      position: relative;
+    }
+
+    .slot-option input {
+      position: absolute;
+      clip-path: inset(50%);
+      overflow: hidden;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      padding: 0;
+      border: 0;
+      white-space: nowrap;
+    }
+
+    .slot-option label {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 44px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .slot-option input:checked + label {
+      background: rgba(56, 189, 248, 0.16);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .slot-option input:focus-visible + label {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .save-form {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .ac-wrap {
+      flex: 1;
+      min-width: 0;
+      width: 100%;
+    }
+
+    .suggest-list {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: calc(100% + 4px);
+      z-index: 30;
+      max-height: 280px;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.52);
+    }
+
+    .suggest-item {
+      width: 100%;
+      min-height: 46px;
+      padding: 9px 12px;
+      border: 0;
+      border-bottom: 1px solid var(--border);
+      background: transparent;
+      color: var(--text);
+      font: inherit;
+      font-size: 14px;
+      text-align: left;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      cursor: pointer;
+    }
+
+    .suggest-top {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .suggest-meta {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .suggest-dist {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--accent);
+    }
+
+    .suggest-sub {
+      font-size: 12px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .suggest-item:last-child {
+      border-bottom: 0;
+    }
+
+    .suggest-item:hover,
+    .suggest-item.active {
+      background: rgba(56, 189, 248, 0.16);
+    }
+
+    .suggest-label {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-weight: 600;
+    }
+
+    .suggest-kind {
+      flex-shrink: 0;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--bg);
+      color: var(--muted);
+      border: 1px solid var(--border);
+    }
+
+    .suggest-kind.k-t {
+      color: var(--accent);
+      border-color: rgba(56, 189, 248, 0.35);
+    }
+
+    .suggest-kind.k-p {
+      color: var(--green);
+      border-color: rgba(34, 197, 94, 0.35);
     }
 
     .modes {
@@ -327,6 +505,58 @@
       font-weight: 800;
     }
 
+    .opt-mins-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .opt-tag {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.16);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+
+    .opt-tag.tag-direct {
+      background: rgba(34, 197, 94, 0.15);
+      color: #86efac;
+      border-color: rgba(34, 197, 94, 0.35);
+    }
+
+    .opt-tag.tag-disr {
+      background: rgba(245, 158, 11, 0.16);
+      color: #fcd34d;
+      border-color: rgba(245, 158, 11, 0.4);
+    }
+
+    .prefs {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+
+    .pref-btn {
+      height: 32px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .pref-btn.active {
+      background: rgba(34, 197, 94, 0.14);
+      border-color: rgba(34, 197, 94, 0.55);
+      color: #86efac;
+    }
+
     .opt-eta {
       font-size: 13px;
       color: var(--muted);
@@ -410,6 +640,104 @@
     .hidden {
       display: none !important;
     }
+
+    dialog.map-dialog {
+      width: min(94vw, 460px);
+      max-height: 90dvh;
+      padding: 0;
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      background: var(--surface);
+      color: var(--text);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7);
+      overflow: hidden;
+    }
+
+    dialog.map-dialog[open] {
+      display: flex;
+      flex-direction: column;
+    }
+
+    dialog:modal {
+      overscroll-behavior: contain;
+    }
+
+    dialog::backdrop {
+      overflow: hidden;
+      overscroll-behavior: contain;
+      background: rgba(4, 9, 15, 0.78);
+    }
+
+    .map-dlg-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .map-dlg-head h1 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+    }
+
+    .map-dlg-head-btns {
+      display: flex;
+      gap: 6px;
+    }
+
+    .map-stage {
+      position: relative;
+      width: 100%;
+      height: 52dvh;
+      min-height: 260px;
+      max-height: 400px;
+      background: #0b1117;
+    }
+
+    #pinMap {
+      width: 100%;
+      height: 100%;
+    }
+
+    #pinMap .leaflet-tile-pane {
+      filter: invert(100%) hue-rotate(180deg) brightness(94%) contrast(92%);
+    }
+
+    .map-pin-center {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -100%);
+      pointer-events: none;
+      z-index: 600;
+      font-size: 28px;
+      line-height: 1;
+      filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.75));
+    }
+
+    .map-dlg-foot {
+      padding: 12px 14px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      border-top: 1px solid var(--border);
+    }
+
+    .map-addr {
+      font-size: 13px;
+      color: var(--text);
+      font-weight: 600;
+      min-height: 20px;
+      word-break: break-word;
+    }
+
+    .map-addr.muted {
+      color: var(--muted);
+      font-weight: 500;
+    }
   </style>
 </head>
 <body>
@@ -419,7 +747,7 @@
         <img src="/icon.svg" alt="" width="30" height="30" />
         <div>
           <h1>Garmin UK Nav</h1>
-          <small>Send to Watch • Self-Hosted</small>
+          <small>Send to Watch • <span id="appVer">v0.3.11</span></small>
         </div>
       </div>
       <button type="button" class="icon-btn" id="toggleKeyBtn">API Key</button>
@@ -457,18 +785,33 @@
       <div class="field">
         <label for="fromInput">From</label>
         <div class="input-row">
-          <input type="text" id="fromInput" placeholder="Postcode, station, or GPS" />
+          <div class="ac-wrap">
+            <input type="text" id="fromInput" placeholder="Postcode, station, or GPS" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="fromSuggest" />
+            <div class="suggest-list hidden" id="fromSuggest" role="listbox" aria-label="From address suggestions"></div>
+          </div>
           <button type="button" class="icon-btn" id="gpsBtn" title="Use GPS">GPS</button>
+          <button type="button" class="icon-btn" id="fromMapBtn" title="Pick From on map">Map</button>
         </div>
       </div>
       <div class="field">
         <label for="toInput">To</label>
-        <input type="text" id="toInput" placeholder="e.g. King's Cross or SW1A 1AA" />
+        <div class="input-row">
+          <div class="ac-wrap">
+            <input type="text" id="toInput" placeholder="e.g. King's Cross or SW1A 1AA" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="toSuggest" />
+            <div class="suggest-list hidden" id="toSuggest" role="listbox" aria-label="Destination suggestions"></div>
+          </div>
+          <button type="button" class="icon-btn" id="toMapBtn" title="Pick destination on map">Map</button>
+        </div>
       </div>
       <div class="modes" role="group" aria-label="Travel mode">
         <button type="button" class="mode-btn active" data-mode="transit">Transit</button>
         <button type="button" class="mode-btn" data-mode="walk">Walk</button>
         <button type="button" class="mode-btn" data-mode="cycle">Cycle</button>
+      </div>
+      <div class="prefs" id="prefBar" role="group" aria-label="Route preference">
+        <button type="button" class="pref-btn active" data-pref="classic">Classic</button>
+        <button type="button" class="pref-btn" data-pref="direct">Direct</button>
+        <button type="button" class="pref-btn" data-pref="lesswalk">Walk Less</button>
       </div>
       <div class="actions">
         <button type="button" class="btn" id="planBtn">Plan Route</button>
@@ -477,46 +820,102 @@
       <div class="opt-list" id="optionsList"></div>
     </section>
 
-    <section class="card">
+    <section class="card" aria-labelledby="favHeading">
       <div class="card-header">
-        <h2 class="card-title">Favourites</h2>
+        <h2 class="card-title" id="favHeading">Favourites</h2>
       </div>
       <div class="fav-list" id="placeList"></div>
       <div class="fav-list" id="favList">
         <div class="queued-meta">No favourites saved.</div>
       </div>
-      <div class="field">
-        <label for="favSlot">Save a place</label>
-        <select id="favSlot" aria-label="Save as">
-          <option value="">Favourite</option>
-          <option value="home">Home</option>
-          <option value="work">Work</option>
-        </select>
-        <div class="input-row">
-          <input type="text" id="favName" placeholder="Label (e.g. Gym)" />
-          <input type="text" id="favQuery" placeholder="Postcode / Place" />
+      <form class="save-form" id="savePlaceForm" action="/api/favourites" method="POST" aria-labelledby="savePlaceLegend" novalidate>
+        <fieldset class="slot-fieldset">
+          <legend id="savePlaceLegend">Save a place</legend>
+          <div class="slot-radios">
+            <div class="slot-option">
+              <input type="radio" id="slotHome" name="slot" value="home" checked />
+              <label for="slotHome">Home</label>
+            </div>
+            <div class="slot-option">
+              <input type="radio" id="slotWork" name="slot" value="work" />
+              <label for="slotWork">Work</label>
+            </div>
+            <div class="slot-option">
+              <input type="radio" id="slotFav" name="slot" value="" />
+              <label for="slotFav">Favourite</label>
+            </div>
+          </div>
+        </fieldset>
+        <div class="field hidden" id="favNameField">
+          <label for="favName">Label</label>
+          <input type="text" id="favName" name="n" placeholder="e.g. Gym" enterkeyhint="next" />
         </div>
-      </div>
-      <button type="button" class="btn" id="addFavBtn">Save</button>
+        <div class="field">
+          <label for="favQuery" id="favQueryLabel">Home postcode or place</label>
+          <div class="input-row">
+            <div class="ac-wrap">
+              <input type="text" id="favQuery" name="q" placeholder="e.g. CR0 2NA or King's Cross" autocomplete="off" enterkeyhint="done" required role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="favQuerySuggest" />
+              <div class="suggest-list hidden" id="favQuerySuggest" role="listbox" aria-label="Place suggestions"></div>
+            </div>
+            <button type="button" class="icon-btn" id="favMapBtn" title="Pick place on map">Map</button>
+          </div>
+        </div>
+        <div class="status" id="favStatus" role="status" aria-live="polite"></div>
+        <button type="submit" class="btn btn-primary" id="addFavBtn">Save Home</button>
+      </form>
     </section>
   </main>
+
+  <dialog class="map-dialog" id="mapDialog" closedby="any" aria-labelledby="mapDialogTitle">
+    <div class="map-dlg-head">
+      <h1 id="mapDialogTitle">Pick location on map</h1>
+      <div class="map-dlg-head-btns">
+        <button type="button" class="btn btn-sm" id="mapGpsBtn">My GPS</button>
+        <button type="button" class="btn btn-sm" id="mapCloseBtn" aria-label="Close map">Close</button>
+      </div>
+    </div>
+    <div class="map-stage">
+      <div id="pinMap"></div>
+      <div class="map-pin-center" aria-hidden="true">📍</div>
+    </div>
+    <div class="map-dlg-foot">
+      <div class="map-addr muted" id="mapAddrText" role="status" aria-live="polite">Drag or tap the map to drop a pin…</div>
+      <button type="button" class="btn btn-primary" id="mapUseBtn" autofocus>Use This Location</button>
+    </div>
+  </dialog>
 
   <script>
     (() => {
       const KEY_STORAGE = 'uknav_api_key';
+      const LATLON_RE = /^-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?$/;
       let mode = 'transit';
+      let routePref = 'classic';
       let currentQueuedId = null;
       let lastGps = null;
-      let favToHint = null; // { value: "lat,lon", name: "Home" }
+      let fromPick = null;     // { display: "East Croydon", q: "51.3752,-0.0928" }
+      let favToHint = null;    // { value: "East Croydon", q: "51.3752,-0.0928", name: "East Croydon" }
+      let favQueryPick = null; // { display: "CR0 2NA", q: "CR0 2NA" }
 
       const $ = (id) => document.getElementById(id);
       const statusBar = $('statusBar');
       const keyCard = $('keyCard');
       const apiKeyInput = $('apiKeyInput');
 
+      $('fromInput').addEventListener('input', () => {
+        if (fromPick && $('fromInput').value.trim() !== fromPick.display) {
+          fromPick = null;
+        }
+      });
+
       $('toInput').addEventListener('input', () => {
         if (favToHint && $('toInput').value.trim() !== favToHint.value) {
           favToHint = null;
+        }
+      });
+
+      $('favQuery').addEventListener('input', () => {
+        if (favQueryPick && $('favQuery').value.trim() !== favQueryPick.display) {
+          favQueryPick = null;
         }
       });
 
@@ -569,6 +968,15 @@
           document.querySelectorAll('.mode-btn').forEach((b) => b.classList.remove('active'));
           btn.classList.add('active');
           mode = btn.dataset.mode || 'transit';
+          $('prefBar').classList.toggle('hidden', mode !== 'transit');
+        });
+      });
+
+      document.querySelectorAll('.pref-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('.pref-btn').forEach((b) => b.classList.remove('active'));
+          btn.classList.add('active');
+          routePref = btn.dataset.pref || 'classic';
         });
       });
 
@@ -579,12 +987,23 @@
         }
         showStatus('Locating via GPS…');
         navigator.geolocation.getCurrentPosition(
-          (pos) => {
+          async (pos) => {
             const lat = pos.coords.latitude.toFixed(5);
             const lon = pos.coords.longitude.toFixed(5);
             lastGps = `${lat},${lon}`;
-            $('fromInput').value = lastGps;
-            clearStatus();
+            $('fromInput').value = 'Current location';
+            fromPick = { display: 'Current location', q: lastGps };
+            showStatus('Looking up street address…');
+            try {
+              const rev = await apiFetch(`/api/reverse?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`);
+              if (rev && rev.label) {
+                $('fromInput').value = rev.label;
+                fromPick = { display: rev.label, q: lastGps };
+              }
+              clearStatus();
+            } catch {
+              clearStatus();
+            }
           },
           () => showStatus('Could not get GPS fix. Enter a postcode or station.', 'err'),
           { enableHighAccuracy: true, timeout: 8000 },
@@ -594,6 +1013,12 @@
       $('gpsBtn').addEventListener('click', fillGps);
 
       async function loadHome() {
+        const key = (localStorage.getItem(KEY_STORAGE) || '').trim();
+        if (!key) {
+          keyCard.classList.remove('hidden');
+          showStatus('Enter your Access Key above to connect to your watch server.');
+          return;
+        }
         try {
           const data = await apiFetch('/api/home');
           renderQueued(data.queued);
@@ -684,13 +1109,43 @@
           list.innerHTML = '<div class="queued-meta">No routes found.</div>';
           return;
         }
+        if (plan.from || plan.to) {
+          const ep = document.createElement('div');
+          ep.className = 'queued-meta';
+          ep.style.padding = '2px 4px';
+          ep.textContent = plan.from ? `${plan.from} → ${plan.to}` : `To: ${plan.to}`;
+          list.appendChild(ep);
+        }
         plan.opts.forEach((opt) => {
           const card = document.createElement('div');
           card.className = 'opt-card';
 
           const top = document.createElement('div');
           top.className = 'opt-top';
-          top.innerHTML = `<span class="opt-mins">${opt.mins} min</span><span class="opt-eta">ETA ${opt.eta} • ${opt.walkM}m walk</span>`;
+          const left = document.createElement('div');
+          left.className = 'opt-mins-wrap';
+          const minsEl = document.createElement('span');
+          minsEl.className = 'opt-mins';
+          minsEl.textContent = `${opt.mins} min`;
+          left.appendChild(minsEl);
+          if (opt.tag) {
+            const tagEl = document.createElement('span');
+            tagEl.className = 'opt-tag' + (/Direct/i.test(opt.tag) ? ' tag-direct' : '');
+            tagEl.textContent = opt.tag;
+            left.appendChild(tagEl);
+          }
+          if (opt.disr) {
+            const disrEl = document.createElement('span');
+            disrEl.className = 'opt-tag tag-disr';
+            disrEl.textContent = 'Notice';
+            left.appendChild(disrEl);
+          }
+          const etaEl = document.createElement('span');
+          etaEl.className = 'opt-eta';
+          const times = opt.dep ? `${opt.dep} → ${opt.eta}` : `ETA ${opt.eta}`;
+          etaEl.textContent = `${times} • ${opt.walkM}m walk`;
+          top.appendChild(left);
+          top.appendChild(etaEl);
           card.appendChild(top);
 
           const pills = document.createElement('div');
@@ -742,9 +1197,31 @@
         });
       }
 
+      function getNearCoord() {
+        const homeCoord = placesState.home ? `${placesState.home.lat},${placesState.home.lon}` : '';
+        const fromCoord = fromPick && LATLON_RE.test(fromPick.q || '') ? fromPick.q : '';
+        return lastGps || fromCoord || homeCoord;
+      }
+
+      function resolveFromInput() {
+        const raw = $('fromInput').value.trim();
+        if (fromPick && fromPick.display === raw) {
+          return { from: fromPick.q, fromName: fromPick.display };
+        }
+        return { from: raw, fromName: '' };
+      }
+
+      function resolveToInput() {
+        const raw = $('toInput').value.trim();
+        if (favToHint && favToHint.value === raw) {
+          return { to: favToHint.q || favToHint.value, toName: favToHint.name };
+        }
+        return { to: raw, toName: '' };
+      }
+
       $('planBtn').addEventListener('click', async () => {
-        const from = $('fromInput').value.trim();
-        const to = $('toInput').value.trim();
+        const { from, fromName } = resolveFromInput();
+        const { to, toName } = resolveToInput();
         if (!from || !to) {
           showStatus('Enter both From and To locations.', 'err');
           return;
@@ -752,8 +1229,11 @@
         showStatus('Planning route…');
         try {
           const qs = new URLSearchParams({ from, to, mode });
-          if (favToHint && favToHint.value === to) qs.set('toName', favToHint.name);
-          if (lastGps) qs.set('near', lastGps);
+          if (mode === 'transit') qs.set('pref', routePref);
+          if (fromName) qs.set('fromName', fromName);
+          if (toName) qs.set('toName', toName);
+          const nearCoord = getNearCoord();
+          if (nearCoord) qs.set('near', nearCoord);
           const plan = await apiFetch('/api/plan?' + qs.toString());
           clearStatus();
           renderOptions(plan);
@@ -763,8 +1243,8 @@
       });
 
       $('sendBtn').addEventListener('click', async () => {
-        const from = $('fromInput').value.trim();
-        const to = $('toInput').value.trim();
+        const { from, fromName } = resolveFromInput();
+        const { to, toName } = resolveToInput();
         if (!from || !to) {
           showStatus('Enter both From and To locations.', 'err');
           return;
@@ -772,8 +1252,11 @@
         showStatus('Planning & sending to watch…');
         try {
           const payload = { from, to, mode };
-          if (favToHint && favToHint.value === to) payload.toName = favToHint.name;
-          if (lastGps) payload.near = lastGps;
+          if (mode === 'transit') payload.pref = routePref;
+          if (fromName) payload.fromName = fromName;
+          if (toName) payload.toName = toName;
+          const nearCoord = getNearCoord();
+          if (nearCoord) payload.near = nearCoord;
           const res = await apiFetch('/api/queue', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -787,8 +1270,68 @@
         }
       });
 
-      // Home and Work: always shown, clearly labelled, with a Go and Clear button once set.
+      let placesState = { home: null, work: null, favs: [] };
+
+      function showFavStatus(msg, kind = '') {
+        const el = $('favStatus');
+        el.textContent = msg;
+        el.className = 'status show' + (kind ? ' ' + kind : '');
+      }
+
+      function clearFavStatus() {
+        $('favStatus').className = 'status';
+      }
+
+      function getSelectedSlot() {
+        const checked = document.querySelector('input[name="slot"]:checked');
+        return checked ? checked.value : '';
+      }
+
+      function syncPlaceFormUI() {
+        const slot = getSelectedSlot();
+        const isNamedSlot = slot === 'home' || slot === 'work';
+        const label = slot === 'home' ? 'Home' : slot === 'work' ? 'Work' : 'Favourite';
+        const nameField = $('favNameField');
+        const nameInput = $('favName');
+        const queryLabel = $('favQueryLabel');
+        const btn = $('addFavBtn');
+
+        nameField.classList.toggle('hidden', isNamedSlot);
+        nameInput.required = !isNamedSlot;
+        nameInput.setAttribute('aria-invalid', 'false');
+        $('favQuery').setAttribute('aria-invalid', 'false');
+        queryLabel.textContent = isNamedSlot ? `${label} postcode or place` : 'Postcode or place';
+        btn.textContent = `Save ${label}`;
+      }
+
+      function focusPlaceEditor(slot, existing) {
+        const radioId = slot === 'home' ? 'slotHome' : slot === 'work' ? 'slotWork' : 'slotFav';
+        const radio = $(radioId);
+        if (radio) radio.checked = true;
+        syncPlaceFormUI();
+        clearFavStatus();
+        $('favQuery').value = existing ? (LATLON_RE.test(existing.q || '') ? (existing.n || '') : (existing.q || existing.n || '')) : '';
+        $('favQuery').scrollIntoView({ behavior: 'smooth', block: 'center' });
+        $('favQuery').focus();
+      }
+
+      document.querySelectorAll('input[name="slot"]').forEach((r) => {
+        r.addEventListener('change', () => {
+          syncPlaceFormUI();
+          clearFavStatus();
+        });
+      });
+
+      ['favName', 'favQuery'].forEach((id) => {
+        $(id).addEventListener('input', () => {
+          $(id).setAttribute('aria-invalid', 'false');
+        });
+      });
+
+      // Home and Work: always shown, with direct Set/Edit, Go and Clear actions.
       function renderPlaces(home, work) {
+        placesState.home = home;
+        placesState.work = work;
         const list = $('placeList');
         list.innerHTML = '';
         [['home', 'Home', home], ['work', 'Work', work]].forEach(([slot, label, p]) => {
@@ -805,19 +1348,27 @@
           info.appendChild(nameEl);
           info.appendChild(qEl);
           item.appendChild(info);
+
+          const btns = document.createElement('div');
+          btns.className = 'fav-btns';
           if (p) {
-            const btns = document.createElement('div');
-            btns.className = 'fav-btns';
             const goBtn = document.createElement('button');
             goBtn.type = 'button';
             goBtn.className = 'btn btn-sm';
             goBtn.textContent = 'Go';
             goBtn.addEventListener('click', () => {
               const coord = `${p.lat},${p.lon}`;
-              $('toInput').value = coord;
-              favToHint = { value: coord, name: label };
+              const display = p.n || label;
+              $('toInput').value = display;
+              favToHint = { value: display, q: coord, name: label };
               showStatus(`Destination set to ${label}.`, 'ok');
+              $('toInput').scrollIntoView({ behavior: 'smooth', block: 'center' });
             });
+            const editBtn = document.createElement('button');
+            editBtn.type = 'button';
+            editBtn.className = 'btn btn-sm';
+            editBtn.textContent = 'Edit';
+            editBtn.addEventListener('click', () => focusPlaceEditor(slot, p));
             const delBtn = document.createElement('button');
             delBtn.type = 'button';
             delBtn.className = 'btn btn-danger';
@@ -826,20 +1377,31 @@
             delBtn.addEventListener('click', async () => {
               try {
                 await apiFetch(`/api/places/${slot}`, { method: 'DELETE' });
-                loadHome();
+                placesState[slot] = null;
+                renderPlaces(placesState.home, placesState.work);
+                showFavStatus(`Cleared ${label}.`, 'ok');
               } catch (err) {
-                showStatus(err.message, 'err');
+                showFavStatus(err.message, 'err');
               }
             });
             btns.appendChild(goBtn);
+            btns.appendChild(editBtn);
             btns.appendChild(delBtn);
-            item.appendChild(btns);
+          } else {
+            const setBtn = document.createElement('button');
+            setBtn.type = 'button';
+            setBtn.className = 'btn btn-sm';
+            setBtn.textContent = 'Set';
+            setBtn.addEventListener('click', () => focusPlaceEditor(slot, null));
+            btns.appendChild(setBtn);
           }
+          item.appendChild(btns);
           list.appendChild(item);
         });
       }
 
       function renderFavs(favs) {
+        placesState.favs = favs;
         const list = $('favList');
         list.innerHTML = '';
         if (!favs.length) {
@@ -857,9 +1419,9 @@
           nameEl.textContent = f.n;
           const qEl = document.createElement('div');
           qEl.className = 'fav-q';
-          qEl.textContent = f.q;
+          qEl.textContent = LATLON_RE.test(f.q || '') ? '' : f.q;
           info.appendChild(nameEl);
-          info.appendChild(qEl);
+          if (qEl.textContent) info.appendChild(qEl);
 
           const btns = document.createElement('div');
           btns.className = 'fav-btns';
@@ -870,9 +1432,11 @@
           goBtn.textContent = 'Go';
           goBtn.addEventListener('click', () => {
             const coord = `${f.lat},${f.lon}`;
-            $('toInput').value = coord;
-            favToHint = { value: coord, name: f.n };
+            const display = f.n;
+            $('toInput').value = display;
+            favToHint = { value: display, q: coord, name: f.n };
             showStatus(`Destination set to ${f.n}.`, 'ok');
+            $('toInput').scrollIntoView({ behavior: 'smooth', block: 'center' });
           });
 
           const delBtn = document.createElement('button');
@@ -885,7 +1449,7 @@
               await apiFetch(`/api/favourites/${encodeURIComponent(f.id)}`, { method: 'DELETE' });
               loadHome();
             } catch (err) {
-              showStatus(err.message, 'err');
+              showFavStatus(err.message, 'err');
             }
           });
 
@@ -897,32 +1461,263 @@
         });
       }
 
-      $('addFavBtn').addEventListener('click', async () => {
-        const slot = $('favSlot').value;
-        const q = $('favQuery').value.trim();
-        // Home and Work need only the place; a favourite also needs a label.
-        const n = $('favName').value.trim() || (slot ? q : '');
-        if (!n || !q) {
-          showStatus('Enter both a label and postcode/place.', 'err');
+      $('savePlaceForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        let slot = getSelectedSlot();
+        const rawName = $('favName').value.trim();
+        const rawQ = $('favQuery').value.trim();
+        const q = favQueryPick && favQueryPick.display === rawQ ? favQueryPick.q : rawQ;
+        // If user typed "Home" or "Work" while Favourite was selected, route to that slot automatically.
+        if (!slot && (rawName.toLowerCase() === 'home' || rawName.toLowerCase() === 'work')) {
+          slot = rawName.toLowerCase();
+        }
+        const n = slot ? rawQ : rawName;
+
+        if (!slot && !rawName) {
+          $('favName').setAttribute('aria-invalid', 'true');
+          showFavStatus('Enter a label for this favourite (e.g. Gym).', 'err');
+          $('favName').focus();
           return;
         }
-        showStatus(slot ? `Saving ${slot === 'home' ? 'Home' : 'Work'}…` : 'Saving favourite…');
+        if (!q) {
+          $('favQuery').setAttribute('aria-invalid', 'true');
+          showFavStatus('Enter a UK postcode or place name.', 'err');
+          $('favQuery').focus();
+          return;
+        }
+
+        const label = slot === 'home' ? 'Home' : slot === 'work' ? 'Work' : n;
+        const submitBtn = $('addFavBtn');
+        submitBtn.disabled = true;
+        showFavStatus(`Saving ${label}…`);
         try {
           const favPayload = { n, q };
-          if (lastGps) favPayload.near = lastGps;
-          await apiFetch(slot ? `/api/places/${slot}` : '/api/favourites', {
+          const nearCoord = getNearCoord();
+          if (nearCoord) favPayload.near = nearCoord;
+          const saved = await apiFetch(slot ? `/api/places/${slot}` : '/api/favourites', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(favPayload),
           });
           $('favName').value = '';
           $('favQuery').value = '';
-          showStatus(`Saved "${n}".`, 'ok');
-          loadHome();
+          favQueryPick = null;
+          if (slot === 'home' || slot === 'work') {
+            placesState[slot] = saved;
+            renderPlaces(placesState.home, placesState.work);
+            showFavStatus(`Saved ${label}: ${saved.n}`, 'ok');
+          } else {
+            showFavStatus(`Saved "${saved.n}".`, 'ok');
+            await loadHome();
+          }
         } catch (err) {
-          showStatus(err.message, 'err');
+          const msg = err.message === 'geocode_failed'
+            ? 'Could not find that postcode or place. Try a full UK postcode or station name.'
+            : err.message;
+          showFavStatus(msg, 'err');
+        } finally {
+          submitBtn.disabled = false;
         }
       });
+
+      const KIND_LABELS = { t: 'Station', p: 'Postcode', o: 'Address' };
+
+      function attachAutocomplete(input, listEl, onPick) {
+        let timer = null;
+        let seq = 0;
+        let items = [];
+        let activeIdx = -1;
+        let controller = null;
+
+        function close() {
+          items = [];
+          activeIdx = -1;
+          listEl.innerHTML = '';
+          listEl.classList.add('hidden');
+          input.setAttribute('aria-expanded', 'false');
+          input.removeAttribute('aria-activedescendant');
+        }
+
+        function setActive(idx) {
+          activeIdx = idx;
+          const btns = listEl.querySelectorAll('.suggest-item');
+          btns.forEach((b, i) => {
+            const on = i === idx;
+            b.classList.toggle('active', on);
+            b.setAttribute('aria-selected', on ? 'true' : 'false');
+          });
+          if (idx >= 0 && btns[idx]) {
+            input.setAttribute('aria-activedescendant', btns[idx].id);
+          } else {
+            input.removeAttribute('aria-activedescendant');
+          }
+        }
+
+        function choose(item) {
+          close();
+          onPick(item);
+        }
+
+        function render(list) {
+          items = list;
+          activeIdx = -1;
+          listEl.innerHTML = '';
+          if (!list.length) {
+            close();
+            return;
+          }
+          list.forEach((item, idx) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'suggest-item';
+            btn.id = `${listEl.id}-opt-${idx}`;
+            btn.setAttribute('role', 'option');
+            btn.setAttribute('aria-selected', 'false');
+
+            const top = document.createElement('div');
+            top.className = 'suggest-top';
+
+            const lbl = document.createElement('span');
+            lbl.className = 'suggest-label';
+            lbl.textContent = item.l;
+
+            const meta = document.createElement('span');
+            meta.className = 'suggest-meta';
+
+            if (item.dist) {
+              const dist = document.createElement('span');
+              dist.className = 'suggest-dist';
+              dist.textContent = item.dist;
+              meta.appendChild(dist);
+            }
+
+            const kind = document.createElement('span');
+            kind.className = `suggest-kind k-${item.k || 'o'}`;
+            kind.textContent = KIND_LABELS[item.k] || 'Place';
+            meta.appendChild(kind);
+
+            top.appendChild(lbl);
+            top.appendChild(meta);
+            btn.appendChild(top);
+
+            if (item.sub) {
+              const sub = document.createElement('span');
+              sub.className = 'suggest-sub';
+              sub.textContent = item.sub;
+              btn.appendChild(sub);
+            }
+            let downX = 0;
+            let downY = 0;
+            btn.addEventListener('mousedown', (e) => {
+              e.preventDefault();
+            });
+            btn.addEventListener('pointerdown', (e) => {
+              downX = e.clientX;
+              downY = e.clientY;
+            });
+            btn.addEventListener('click', (e) => {
+              if (Math.hypot(e.clientX - downX, e.clientY - downY) > 14 && downX !== 0) return;
+              choose(item);
+            });
+            listEl.appendChild(btn);
+          });
+          listEl.classList.remove('hidden');
+          input.setAttribute('aria-expanded', 'true');
+        }
+
+        async function fetchSuggestions(raw) {
+          if (controller) controller.abort();
+          const mySeq = ++seq;
+          const key = (localStorage.getItem(KEY_STORAGE) || '').trim();
+          if (!key) return;
+          controller = new AbortController();
+          try {
+            const qs = new URLSearchParams({ q: raw, scope: 'web' });
+            const nearCoord = getNearCoord();
+            if (nearCoord) qs.set('near', nearCoord);
+            const res = await fetch('/api/suggest?' + qs.toString(), {
+              headers: authHeaders(),
+              signal: controller.signal,
+            });
+            if (!res.ok || mySeq !== seq) return;
+            const data = await res.json();
+            if (mySeq !== seq) return;
+            if (document.activeElement !== input) return;
+            render(Array.isArray(data.s) ? data.s : []);
+          } catch {
+            // Aborted or offline — stay quiet while typing.
+          }
+        }
+
+        input.addEventListener('input', () => {
+          clearTimeout(timer);
+          const raw = input.value.trim();
+          if (raw.length < 2 || LATLON_RE.test(raw)) {
+            if (controller) controller.abort();
+            close();
+            return;
+          }
+          timer = setTimeout(() => fetchSuggestions(raw), 240);
+        });
+
+        input.addEventListener('focus', () => {
+          const raw = input.value.trim();
+          if (raw.length >= 2 && !LATLON_RE.test(raw) && !items.length) {
+            clearTimeout(timer);
+            timer = setTimeout(() => fetchSuggestions(raw), 120);
+          }
+        });
+
+        let touchingList = false;
+        listEl.addEventListener('pointerdown', () => { touchingList = true; });
+        window.addEventListener('pointerup', () => {
+          if (touchingList) {
+            setTimeout(() => { touchingList = false; }, 180);
+          }
+        });
+
+        input.addEventListener('keydown', (e) => {
+          if (e.isComposing || !items.length) return;
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            setActive((activeIdx + 1) % items.length);
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            setActive(activeIdx <= 0 ? items.length - 1 : activeIdx - 1);
+          } else if (e.key === 'Enter' && activeIdx >= 0) {
+            e.preventDefault();
+            choose(items[activeIdx]);
+          } else if (e.key === 'Escape') {
+            close();
+          }
+        });
+
+        input.addEventListener('blur', () => {
+          setTimeout(() => {
+            if (!touchingList) close();
+          }, 220);
+        });
+      }
+
+      attachAutocomplete($('fromInput'), $('fromSuggest'), (item) => {
+        const display = item.full || item.l;
+        $('fromInput').value = display;
+        fromPick = { display, q: item.q };
+      });
+
+      attachAutocomplete($('toInput'), $('toSuggest'), (item) => {
+        const display = item.full || item.l;
+        $('toInput').value = display;
+        favToHint = { value: display, q: item.q, name: display };
+      });
+
+      attachAutocomplete($('favQuery'), $('favQuerySuggest'), (item) => {
+        const display = item.full || item.l;
+        $('favQuery').value = display;
+        favQueryPick = { display, q: item.q };
+      });
+
+      syncPlaceFormUI();
 
       // Handle Web Share Target (/share?title=&text=&url=)
       function applyShareParams() {
@@ -968,8 +1763,184 @@
         }
       }
 
+      // --- Interactive Map Pin-Drop Dialog (lazy-loads Leaflet on first open) ---
+      const mapDialog = $('mapDialog');
+      const mapAddrText = $('mapAddrText');
+      let leafletPromise = null;
+      let pinMap = null;
+      let mapTarget = 'to'; // 'from' | 'to' | 'fav'
+      let mapPin = { lat: 51.5074, lon: -0.1278, label: '' };
+      let mapRevTimer = null;
+      let mapRevSeq = 0;
+
+      // Fallback light-dismiss for browsers without <dialog closedby="any">
+      if (!('closedBy' in HTMLDialogElement.prototype)) {
+        const outside = (e, d) => {
+          const r = d.getBoundingClientRect();
+          return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+        };
+        let pressedOutside = false;
+        mapDialog.addEventListener('pointerdown', (e) => { pressedOutside = outside(e, mapDialog); });
+        mapDialog.addEventListener('pointerup', (e) => { if (pressedOutside && outside(e, mapDialog)) mapDialog.close(); });
+      }
+
+      mapDialog.addEventListener('close', () => {
+        mapDialog.returnValue = '';
+      });
+
+      function loadLeaflet() {
+        if (window.L) return Promise.resolve(window.L);
+        if (leafletPromise) return leafletPromise;
+        leafletPromise = new Promise((resolve, reject) => {
+          const link = document.createElement('link');
+          link.rel = 'stylesheet';
+          link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+          document.head.appendChild(link);
+          const sc = document.createElement('script');
+          sc.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+          sc.onload = () => resolve(window.L);
+          sc.onerror = () => reject(new Error('Could not load map library.'));
+          document.head.appendChild(sc);
+        });
+        return leafletPromise;
+      }
+
+      async function reverseMapCenter(lat, lon) {
+        const seq = ++mapRevSeq;
+        mapPin = { lat, lon, label: `${lat.toFixed(5)},${lon.toFixed(5)}` };
+        mapAddrText.textContent = 'Looking up street address…';
+        mapAddrText.className = 'map-addr muted';
+        try {
+          const rev = await apiFetch(`/api/reverse?lat=${encodeURIComponent(lat.toFixed(5))}&lon=${encodeURIComponent(lon.toFixed(5))}`);
+          if (seq !== mapRevSeq) return;
+          if (rev && rev.label) {
+            mapPin.label = rev.label;
+            mapAddrText.textContent = rev.label;
+            mapAddrText.className = 'map-addr';
+            return;
+          }
+        } catch {}
+        if (seq !== mapRevSeq) return;
+        mapAddrText.textContent = `Pinned: ${lat.toFixed(5)}, ${lon.toFixed(5)}`;
+        mapAddrText.className = 'map-addr';
+      }
+
+      function scheduleMapReverse() {
+        if (!pinMap) return;
+        clearTimeout(mapRevTimer);
+        const c = pinMap.getCenter();
+        mapRevTimer = setTimeout(() => reverseMapCenter(c.lat, c.lng), 260);
+      }
+
+      async function openMapPicker(target) {
+        mapTarget = target;
+        const titleMap = { from: 'Pick start on map', to: 'Pick destination on map', fav: 'Pick saved place on map' };
+        $('mapDialogTitle').textContent = titleMap[target] || 'Pick location on map';
+        mapDialog.showModal();
+        mapAddrText.textContent = 'Loading map…';
+        mapAddrText.className = 'map-addr muted';
+
+        // Pick a sensible initial center: target's current coord > lastGps > saved Home > London
+        let initLat = 51.5074;
+        let initLon = -0.1278;
+        const targetCoord =
+          target === 'from' && fromPick && LATLON_RE.test(fromPick.q) ? fromPick.q :
+          target === 'to' && favToHint && LATLON_RE.test(favToHint.q || '') ? favToHint.q :
+          target === 'fav' && favQueryPick && LATLON_RE.test(favQueryPick.q) ? favQueryPick.q :
+          '';
+        const fallbackCoord =
+          targetCoord ||
+          (lastGps && LATLON_RE.test(lastGps) ? lastGps : '') ||
+          (placesState.home ? `${placesState.home.lat},${placesState.home.lon}` : '');
+        if (fallbackCoord) {
+          const [a, b] = fallbackCoord.split(',').map(Number);
+          if (Number.isFinite(a) && Number.isFinite(b)) { initLat = a; initLon = b; }
+        }
+        try {
+          const L = await loadLeaflet();
+          if (!pinMap) {
+            pinMap = L.map('pinMap', { zoomControl: true, attributionControl: false }).setView([initLat, initLon], 15);
+            L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+              maxZoom: 19,
+            }).addTo(pinMap);
+            pinMap.on('moveend', scheduleMapReverse);
+            pinMap.on('click', (ev) => {
+              pinMap.panTo(ev.latlng, { animate: true });
+            });
+          } else {
+            pinMap.setView([initLat, initLon], Math.max(pinMap.getZoom(), 15), { animate: false });
+          }
+          setTimeout(() => {
+            pinMap.invalidateSize();
+            scheduleMapReverse();
+          }, 80);
+        } catch (err) {
+          mapAddrText.textContent = err.message || 'Could not load map.';
+        }
+      }
+
+      $('fromMapBtn').addEventListener('click', () => openMapPicker('from'));
+      $('toMapBtn').addEventListener('click', () => openMapPicker('to'));
+      $('favMapBtn').addEventListener('click', () => openMapPicker('fav'));
+      $('mapCloseBtn').addEventListener('click', () => mapDialog.close());
+
+      $('mapGpsBtn').addEventListener('click', () => {
+        if (!navigator.geolocation || !pinMap) return;
+        mapAddrText.textContent = 'Locating via GPS…';
+        mapAddrText.className = 'map-addr muted';
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            lastGps = `${pos.coords.latitude.toFixed(5)},${pos.coords.longitude.toFixed(5)}`;
+            pinMap.setView([pos.coords.latitude, pos.coords.longitude], 16, { animate: true });
+          },
+          () => { mapAddrText.textContent = 'Could not get GPS fix.'; },
+          { enableHighAccuracy: true, timeout: 8000 },
+        );
+      });
+
+      $('mapUseBtn').addEventListener('click', () => {
+        const coord = `${mapPin.lat.toFixed(5)},${mapPin.lon.toFixed(5)}`;
+        const label = mapPin.label || coord;
+        if (mapTarget === 'from') {
+          $('fromInput').value = label;
+          fromPick = { display: label, q: coord };
+        } else if (mapTarget === 'to') {
+          $('toInput').value = label;
+          favToHint = { value: label, q: coord, name: label };
+        } else {
+          $('favQuery').value = label;
+          favQueryPick = { display: label, q: coord };
+        }
+        mapDialog.close();
+      });
+
       if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.register('/sw.js').catch(() => {});
+        let swReloading = false;
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+          if (swReloading) return;
+          swReloading = true;
+          window.location.reload();
+        });
+        navigator.serviceWorker.register('/sw.js').then((reg) => {
+          reg.update().catch(() => {});
+        }).catch(() => {});
+      }
+
+      // Passively cache GPS if permission is already granted so searches sort closest-first automatically.
+      if (navigator.geolocation && navigator.permissions && navigator.permissions.query) {
+        navigator.permissions.query({ name: 'geolocation' }).then((p) => {
+          if (p.state === 'granted') {
+            navigator.geolocation.getCurrentPosition(
+              (pos) => {
+                if (!lastGps) {
+                  lastGps = `${pos.coords.latitude.toFixed(5)},${pos.coords.longitude.toFixed(5)}`;
+                }
+              },
+              () => {},
+              { maximumAge: 120000, timeout: 4000 },
+            );
+          }
+        }).catch(() => {});
       }
 
       applyShareParams();

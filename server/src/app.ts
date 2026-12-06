@@ -23,6 +23,7 @@ import {
   withNavGeometry,
 } from './nav.js';
 import { geocodeUK } from './providers/geocode.js';
+import { reverseGeocodeUK, suggestPlacesWebUK } from './providers/address.js';
 import { planUkJourney } from './providers/planner.js';
 import { suggestPlacesUK } from './providers/suggest.js';
 import { getTflNearby } from './providers/tfl.js';
@@ -32,7 +33,7 @@ import {
   clampTileSize,
   renderTripMapTile,
 } from './tiles.js';
-import type { Favourite, PlanMode, QueuedTripSummary } from './types.js';
+import type { Favourite, PlanMode, QueuedTripSummary, RoutePref } from './types.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
@@ -126,9 +127,10 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
       await next();
       const path = new URL(c.req.url).pathname;
       if (path === '/api/health') return;
-      const len = c.res.headers.get('content-length');
+      const res = c.res as unknown as { headers: { get(name: string): string | null }; status: number };
+      const len = res.headers.get('content-length');
       console.log(
-        requestLogLine(c.req.method, path, c.res.status, len ? Number(len) : null, performance.now() - t0, c.req.header('user-agent') ?? null),
+        requestLogLine(c.req.method, path, res.status, len ? Number(len) : null, performance.now() - t0, c.req.header('user-agent') ?? null),
       );
     });
   }
@@ -138,7 +140,7 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
 
   // --- Public health check ---
   app.get('/api/health', (c) => {
-    return c.json({ ok: true, service: 'garmin-uk-nav', version: '0.3.4' });
+    return c.json({ ok: true, service: 'garmin-uk-nav', version: '0.4.1', storage: store.backend });
   });
 
   // --- Watch home screen (Budget <= 3 KB) ---
@@ -184,6 +186,10 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
     const mode: PlanMode =
       rawMode === 'walk' || rawMode === 'cycle' ? rawMode : 'transit';
 
+    const rawPref = (c.req.query('pref') ?? 'classic').toLowerCase();
+    const pref: RoutePref =
+      rawPref === 'direct' || rawPref === 'lesswalk' ? rawPref : 'classic';
+
     if (!from || !to) {
       return c.json({ err: 'missing_params' }, 400);
     }
@@ -194,7 +200,9 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
       googleMapsApiKey: config.googleMapsApiKey,
       fetchImpl,
       near: parseLatLon(c.req.query('near') ?? ''),
+      fromName: c.req.query('fromName') ?? undefined,
       toName: c.req.query('toName') ?? undefined,
+      pref,
     });
 
     if (!result) {
@@ -204,15 +212,39 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
     return c.json(result.plan);
   });
 
-  // --- Search-as-you-type for the watch keyboard (Budget <= 2 KB) ---
+  // --- Search-as-you-type for watch keyboard (<= 2 KB) and phone webapp (scope=web) ---
   app.get('/api/suggest', async (c) => {
     const q = (c.req.query('q') ?? '').trim();
     if (q.length < 2) return c.json({ s: [] });
+    const scope = (c.req.query('scope') ?? '').trim().toLowerCase();
+    if (scope === 'web') {
+      const res = await suggestPlacesWebUK(q, fetchImpl, {
+        near: parseLatLon(c.req.query('near') ?? ''),
+        tflAppKey: config.tflAppKey,
+        idealPostcodesApiKey: (process.env.IDEAL_POSTCODES_API_KEY ?? '').trim() || undefined,
+        getAddressApiKey: (process.env.GETADDRESS_API_KEY ?? '').trim() || undefined,
+      });
+      return c.json(res);
+    }
     const res = await suggestPlacesUK(q, fetchImpl, {
       near: parseLatLon(c.req.query('near') ?? ''),
       tflAppKey: config.tflAppKey,
     });
     return c.json(res);
+  });
+
+  // --- Reverse geocode GPS coordinates to a readable UK street address ---
+  app.get('/api/reverse', async (c) => {
+    const lat = Number.parseFloat(c.req.query('lat') ?? '');
+    const lon = Number.parseFloat(c.req.query('lon') ?? '');
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+      return c.json({ err: 'invalid_coords' }, 400);
+    }
+    const rev = await reverseGeocodeUK(lat, lon, fetchImpl);
+    if (!rev) {
+      return c.json({ err: 'reverse_failed' }, 404);
+    }
+    return c.json(rev);
   });
 
   // --- Full watch trip itinerary + signed tile descriptors (Budget <= 8 KB) ---
@@ -495,7 +527,7 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
 
   // --- Send-to-Watch Queue ---
   app.post('/api/queue', async (c) => {
-    let body: { tripId?: string; from?: string; to?: string; toName?: string; mode?: string; near?: string };
+    let body: { tripId?: string; from?: string; fromName?: string; to?: string; toName?: string; mode?: string; pref?: string; near?: string };
     try {
       body = await c.req.json();
     } catch {
@@ -529,6 +561,9 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
     const rawMode = (body.mode ?? 'transit').toLowerCase();
     const mode: PlanMode =
       rawMode === 'walk' || rawMode === 'cycle' ? rawMode : 'transit';
+    const rawPref = (body.pref ?? 'classic').toLowerCase();
+    const pref: RoutePref =
+      rawPref === 'direct' || rawPref === 'lesswalk' ? rawPref : 'classic';
 
     const result = await planUkJourney(from, to, mode, {
       store,
@@ -536,7 +571,9 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
       googleMapsApiKey: config.googleMapsApiKey,
       fetchImpl,
       near: parseLatLon(typeof body.near === 'string' ? body.near : ''),
+      fromName: typeof body.fromName === 'string' ? body.fromName : undefined,
       toName: typeof body.toName === 'string' ? body.toName : undefined,
+      pref,
     });
 
     if (!result || !result.primarySummary) {

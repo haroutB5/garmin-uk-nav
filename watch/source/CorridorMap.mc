@@ -170,6 +170,7 @@ class CorridorMap {
     private var _data as Array<Array<Number>?> = [] as Array<Array<Number>?>;
     var keys as Array<String> = [] as Array<String>;
     var points as Number = 0;
+    var decoded as Number = 0;
     // Street names (one table for the session) and each cell's named lines.
     var names as Array<String> = [] as Array<String>;
     private var _nameIdx as Dictionary<String, Number> = {} as Dictionary<String, Number>;
@@ -177,6 +178,8 @@ class CorridorMap {
     // (dense central London needs about 650 at the 95th percentile).
     const MAX_SEGS = 600;
     private var _lab as Array<Array<Number>?> = [] as Array<Array<Number>?>;
+    private var _labEnc as Array<String?> = [] as Array<String?>;
+    private var _labRemap as Array<Array<Number>?> = [] as Array<Array<Number>?>;
     // 80 cells covers ~4.5 km of walking while keeping the URL `have=` query param
     // safely under ~1 KB (even after `%2C` comma encoding over BLE).
     static const MAX_CELLS = 80;
@@ -256,8 +259,12 @@ class CorridorMap {
             cy.add(y as Number);
             _enc.add(s as String);
             _data.add(null);
-            var lab = (ea.size() > 3 && ea[3] instanceof String) ? Corridor.decodeLabels(ea[3] as String, remap) : null;
-            _lab.add((lab != null && lab.size() > 0) ? lab : null);
+            // Defer label decoding to decodePending() alongside road geometry so
+            // dense pages (30-40 cells) never trip the Connect IQ watchdog inside onCorridor.
+            var hasLab = ea.size() > 3 && ea[3] instanceof String && (ea[3] as String).length() > 0;
+            _labEnc.add(hasLab ? (ea[3] as String) : null);
+            _labRemap.add(hasLab ? remap : null);
+            _lab.add(null);
             keys.add(Corridor.cellKey(x as Number, y as Number));
             added++;
         }
@@ -274,6 +281,8 @@ class CorridorMap {
         _enc = _enc.slice(1, null);
         _data = _data.slice(1, null);
         _lab = _lab.slice(1, null);
+        _labEnc = _labEnc.slice(1, null);
+        _labRemap = _labRemap.slice(1, null);
         keys = keys.slice(1, null);
     }
 
@@ -317,6 +326,15 @@ class CorridorMap {
         _data[i] = d;
         _enc[i] = null;
         points += d.size();
+        var ls = _labEnc[i];
+        var rm = _labRemap[i];
+        if (ls != null && rm != null) {
+            var lab = Corridor.decodeLabels(ls, rm);
+            _lab[i] = (lab.size() > 0) ? lab : null;
+        }
+        _labEnc[i] = null;
+        _labRemap[i] = null;
+        decoded++;
         return d;
     }
 
@@ -491,27 +509,35 @@ class CorridorMap {
     // that square is under half the area of one centred on the walker.
     // Returns the number of line segments drawn.
     function draw(dc as Graphics.Dc, wx as Double, wy as Double, hdg as Float, ax as Number, ay as Number,
-            vcx as Number, vcy as Number, vr as Number) as Number {
+            vcx as Number, vcy as Number, vr as Number, scale as Float) as Number {
         var r = hdg * Math.PI / 180.0f;
         var c = Math.cos(r).toFloat();
         var s = Math.sin(r).toFloat();
+        var inv = (scale > 0.05f) ? (1.0f / scale) : 1.0f;
         // Screen offset of the circle's centre from the walker, back into world pixels
-        var ex = (vcx - ax).toFloat();
-        var ey = (vcy - ay).toFloat();
+        var ex = (vcx - ax).toFloat() * inv;
+        var ey = (vcy - ay).toFloat() * inv;
         var vwx = wx + (ex * c - ey * s);
         var vwy = wy + (ex * s + ey * c);
-        var minX = vwx - vr;
-        var maxX = vwx + vr;
-        var minY = vwy - vr;
-        var maxY = vwy + vr;
+        var wr = vr.toFloat() * inv;
+        var minX = vwx - wr;
+        var maxX = vwx + wr;
+        var minY = vwy - wr;
+        var maxY = vwy + wr;
+        var cs = c * scale;
+        var ss = s * scale;
         var segs = 0;
         // Two passes: roads and rail, then paths on top. Colours/widths per class.
-        var widths = [6, 4, 2, 2] as Array<Number>;
+        // When zoomed far out (<0.5x), skip tiny footpaths and cap road segments for speed.
+        var widths = (scale < 0.45f)
+            ? ([2, 1, 1, 1] as Array<Number>)
+            : ((scale < 0.75f) ? ([4, 3, 1, 1] as Array<Number>) : ([6, 4, 2, 2] as Array<Number>));
         var colors = [0x9AA8BD, 0x5E6C82, 0x4F6A70, 0x6B5BA6] as Array<Number>;
-        for (var pass = 0; pass < 2; pass++) {
+        var maxPass = (scale < 0.5f) ? 1 : 2;
+        for (var pass = 0; pass < maxPass; pass++) {
             for (var i = 0; i < cx.size(); i++) {
-                // Frame budget (watchdog): roads always; footpaths stop at MAX_SEGS
-                if (segs >= MAX_SEGS && pass == 1) {
+                // Frame budget (watchdog): roads always at 1x; cap footpaths and wide zoom-outs
+                if (segs >= MAX_SEGS && (pass == 1 || scale < 0.5f)) {
                     break;
                 }
                 var ox = (cx[i] * Corridor.CELL_PX).toDouble();
@@ -560,8 +586,8 @@ class CorridorMap {
                         var p = d[p0 + j];
                         var dx = (p & 1023) - bx;
                         var dy = (p >> 10) - by;
-                        var sx = ax + (dx * c + dy * s).toNumber();
-                        var sy = ay + (dy * c - dx * s).toNumber();
+                        var sx = ax + (dx * cs + dy * ss).toNumber();
+                        var sy = ay + (dy * cs - dx * ss).toNumber();
                         if (j > 0) {
                             dc.drawLine(px, py, sx, sy);
                             segs++;

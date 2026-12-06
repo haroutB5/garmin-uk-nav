@@ -41,7 +41,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     tflAppKey: (env.TFL_APP_KEY ?? '').trim(),
     googleMapsApiKey: (env.GOOGLE_MAPS_API_KEY ?? '').trim(),
     publicBaseUrl: (env.PUBLIC_BASE_URL ?? '').trim().replace(/\/+$/, ''),
-    upstashRedisRestUrl: (env.UPSTASH_REDIS_REST_URL ?? '').trim().replace(/\/+$/, ''),
-    upstashRedisRestToken: (env.UPSTASH_REDIS_REST_TOKEN ?? '').trim(),
+    upstashRedisRestUrl: (env.UPSTASH_REDIS_REST_URL ?? env.KV_REST_API_URL ?? '').trim().replace(/\/+$/, ''),
+    upstashRedisRestToken: (env.UPSTASH_REDIS_REST_TOKEN ?? env.KV_REST_API_TOKEN ?? '').trim(),
   };
 }
