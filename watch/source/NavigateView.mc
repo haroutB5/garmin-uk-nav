@@ -237,8 +237,12 @@ class NavigateView extends WatchUi.View {
         if (_zoomBtnR < 18) { _zoomBtnR = 18; }
         _zoomBtnX = _w - _zoomBtnR - 18;
         _fitBtnY = (_h * 38) / 100;
-        _zoomPlusY = _fitBtnY + _zoomBtnR * 2 + 10;
-        _zoomMinusY = _zoomPlusY + _zoomBtnR * 2 + 10;
+        // All three above the strip: closer together on a 260 px touch screen (FR955).
+        var gap = (_stripTop - 4 - _fitBtnY - 5 * _zoomBtnR) / 2;
+        if (gap > 10) { gap = 10; }
+        if (gap < 2) { gap = 2; }
+        _zoomPlusY = _fitBtnY + _zoomBtnR * 2 + gap;
+        _zoomMinusY = _zoomPlusY + _zoomBtnR * 2 + gap;
         labels.setup(dc);
         // Labels stay clear of the guidance chip, the note slot, map buttons and the strip.
         var fx = dc.getFontHeight(Graphics.FONT_XTINY) + 8;
@@ -2569,7 +2573,8 @@ class NavigateView extends WatchUi.View {
         var hhmm = etaH.format("%02d") + ":" + etaM.format("%02d");
         var line1 = hhmm + " · " + ((secLeft + 59) / 60).toString() + " min";
         dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-        _mq.drawFirstFitting(dc, 2, y1, Graphics.FONT_TINY, [line1, hhmm] as Array<String>);
+        // The minutes left matter more than the size of the letters.
+        _mq.drawFit(dc, 2, y1, [Graphics.FONT_TINY, Graphics.FONT_XTINY] as Array<Graphics.FontType>, line1, 1);
         var distTxt = stripDist(rem[1]);
 
         var line2 = "";
