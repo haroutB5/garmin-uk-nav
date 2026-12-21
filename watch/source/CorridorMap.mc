@@ -66,99 +66,123 @@ module Corridor {
     function decodeCell(s as String) as Array<Number> {
         var b = s.toUtf8Array();
         var out = [] as Array<Number>;
-        var i = 0;
+        decodeLines(b, 0, b.size(), out);
+        return out;
+    }
+
+    // Whole lines of `b` from `i` until `stop` is reached, added to `out`. Returns
+    // where to go on: a dense cell takes several calls, because one callback may only
+    // run so many instructions (120 000 on the FR255 and FR255S) before the watch
+    // ends the app. The number reader is written out here: a call that returns a
+    // pair costs several times more.
+    function decodeLines(b as Array<Number>, i as Number, stop as Number, out as Array<Number>) as Number {
         var n = b.size();
-        while (i < n) {
-            var r = readInt(b, i);
-            var cls = r[0];
-            i = r[1];
-            r = readInt(b, i);
-            var cnt = r[0];
-            i = r[1];
+        var c = 0;
+        var v = 0;
+        var sh = 0;
+        while (i < n && i < stop) {
             var hdrAt = out.size();
-            out.add((cls << 16) | cnt);
-            out.add(0);
-            out.add(0);
+            var cls = 0;
             var x = 0;
             var y = 0;
             var minX = 100000;
             var minY = 100000;
             var maxX = -100000;
             var maxY = -100000;
-            for (var k = 0; k < cnt && i < n; k++) {
-                r = readInt(b, i);
-                x += r[0];
-                i = r[1];
-                r = readInt(b, i);
-                y += r[0];
-                i = r[1];
-                // Clipped lines stay inside the cell: 0..256
-                var cxp = x < 0 ? 0 : (x > 1000 ? 1000 : x);
-                var cyp = y < 0 ? 0 : (y > 1000 ? 1000 : y);
-                out.add(cxp + (cyp << 10));
-                if (cxp < minX) { minX = cxp; }
-                if (cyp < minY) { minY = cyp; }
-                if (cxp > maxX) { maxX = cxp; }
-                if (cyp > maxY) { maxY = cyp; }
+            // Numbers of a line: class, point count, then x and y steps
+            var left = 2;
+            var cnt = 0;
+            for (var f = 0; f < left && i < n; f++) {
+                v = 0;
+                sh = 0;
+                c = 0x20;
+                while (c >= 0x20 && i < n) {
+                    c = b[i] - 63;
+                    i++;
+                    v |= (c & 0x1f) << sh;
+                    sh += 5;
+                }
+                v = ((v & 1) != 0) ? ~(v >> 1) : (v >> 1);
+                if (f > 1) {
+                    if ((f & 1) == 0) {
+                        x += v;
+                    } else {
+                        y += v;
+                        // Clipped lines stay inside the cell: 0..256
+                        var cxp = x < 0 ? 0 : (x > 1000 ? 1000 : x);
+                        var cyp = y < 0 ? 0 : (y > 1000 ? 1000 : y);
+                        out.add(cxp + (cyp << 10));
+                        if (cxp < minX) { minX = cxp; }
+                        if (cyp < minY) { minY = cyp; }
+                        if (cxp > maxX) { maxX = cxp; }
+                        if (cyp > maxY) { maxY = cyp; }
+                    }
+                } else if (f == 0) {
+                    cls = v;
+                } else {
+                    cnt = v;
+                    left = 2 + 2 * cnt;
+                    out.add((cls << 16) | cnt);
+                    out.add(0);
+                    out.add(0);
+                }
             }
-            out[hdrAt + 1] = minX + (minY << 10);
-            out[hdrAt + 2] = maxX + (maxY << 10);
+            if (out.size() >= hdrAt + 3) {
+                out[hdrAt + 1] = minX + (minY << 10);
+                out[hdrAt + 2] = maxX + (maxY << 10);
+            }
         }
-        return out;
+        return i;
     }
 
-    // Street-name lines of a cell: same layout as decodeCell, but the first
-    // number is an index into the page's name table, mapped through `remap` to
-    // the map's own table. Output per line: [(name << 16) | n, p1 .. pn].
-    function decodeLabels(s as String, remap as Array<Number>) as Array<Number> {
-        var b = s.toUtf8Array();
-        var out = [] as Array<Number>;
-        var i = 0;
+    // Street-name lines of a cell, in steps like decodeLines, but the first number
+    // is an index into the page's name table, mapped through `remap` to the map's
+    // own table. Output per line: [(name << 16) | n, p1 .. pn].
+    function decodeLabels(b as Array<Number>, i as Number, stop as Number, remap as Array<Number>, out as Array<Number>) as Number {
         var n = b.size();
-        while (i < n) {
-            var r = readInt(b, i);
-            var idx = r[0];
-            i = r[1];
-            r = readInt(b, i);
-            var cnt = r[0];
-            i = r[1];
-            var ok = idx >= 0 && idx < remap.size() && cnt >= 2;
-            if (ok) {
-                out.add((remap[idx] << 16) | cnt);
-            }
+        var c = 0;
+        var v = 0;
+        var sh = 0;
+        while (i < n && i < stop) {
+            var idx = 0;
             var x = 0;
             var y = 0;
-            for (var k = 0; k < cnt && i < n; k++) {
-                r = readInt(b, i);
-                x += r[0];
-                i = r[1];
-                r = readInt(b, i);
-                y += r[0];
-                i = r[1];
-                if (ok) {
-                    var cxp = x < 0 ? 0 : (x > 1000 ? 1000 : x);
-                    var cyp = y < 0 ? 0 : (y > 1000 ? 1000 : y);
-                    out.add(cxp + (cyp << 10));
+            var ok = false;
+            var left = 2;
+            for (var f = 0; f < left && i < n; f++) {
+                v = 0;
+                sh = 0;
+                c = 0x20;
+                while (c >= 0x20 && i < n) {
+                    c = b[i] - 63;
+                    i++;
+                    v |= (c & 0x1f) << sh;
+                    sh += 5;
+                }
+                v = ((v & 1) != 0) ? ~(v >> 1) : (v >> 1);
+                if (f > 1) {
+                    if ((f & 1) == 0) {
+                        x += v;
+                    } else {
+                        y += v;
+                        if (ok) {
+                            var cxp = x < 0 ? 0 : (x > 1000 ? 1000 : x);
+                            var cyp = y < 0 ? 0 : (y > 1000 ? 1000 : y);
+                            out.add(cxp + (cyp << 10));
+                        }
+                    }
+                } else if (f == 0) {
+                    idx = v;
+                } else {
+                    left = 2 + 2 * v;
+                    ok = idx >= 0 && idx < remap.size() && v >= 2;
+                    if (ok) {
+                        out.add((remap[idx] << 16) | v);
+                    }
                 }
             }
         }
-        return out;
-    }
-
-    // [value, next index]
-    function readInt(b as Array<Number>, i as Number) as Array<Number> {
-        var result = 0;
-        var shift = 0;
-        var c = 0x20;
-        var n = b.size();
-        while (c >= 0x20 && i < n) {
-            c = b[i] - 63;
-            i++;
-            result = result | ((c & 0x1f) << shift);
-            shift += 5;
-        }
-        var v = ((result & 1) != 0) ? ~(result >> 1) : (result >> 1);
-        return [v, i] as Array<Number>;
+        return i;
     }
 }
 
@@ -185,6 +209,14 @@ class CorridorMap {
     // 80 cells covers ~4.5 km of walking while keeping the URL `have=` query param
     // safely under ~1 KB (even after `%2C` comma encoding over BLE).
     static const MAX_CELLS = 80;
+    // Encoded characters read per timer call (about 40 instructions each).
+    static const DECODE_CHARS = 1000;
+    // The cell being decoded: where it got to, and what it has so far.
+    private var _jobKey as String? = null;
+    private var _jobBytes as Array<Number>? = null;
+    private var _jobOut as Array<Number> = [] as Array<Number>;
+    private var _jobAt as Number = 0;
+    private var _jobLabels as Boolean = false;
 
     function isFull() as Boolean {
         return cx.size() >= MAX_CELLS;
@@ -289,56 +321,96 @@ class CorridorMap {
     }
 
     // Decode up to `max` waiting cells, nearest (wx, wy) first, so the cells
-    // on screen come in first. Runs from the timer, never in a frame: the
-    // watchdog limits how much one callback may do, and a dense page arriving
-    // can bring a dozen cells into view at once. Returns how many it decoded.
+    // on screen come in first. Runs from the timer, never in a frame, and reads at
+    // most DECODE_CHARS per call: the watchdog limits how much one callback may do,
+    // so a dense cell is carried on in the next call. Returns how many it finished.
     function decodePending(max as Number, wx as Double, wy as Double) as Number {
         var done = 0;
-        while (done < max) {
-            var best = -1;
-            var bestD = 0.0d;
-            for (var i = 0; i < _enc.size(); i++) {
-                if (_enc[i] == null) {
-                    continue;
-                }
-                var dx = (cx[i] * Corridor.CELL_PX + Corridor.CELL_PX / 2).toDouble() - wx;
-                var dy = (cy[i] * Corridor.CELL_PX + Corridor.CELL_PX / 2).toDouble() - wy;
-                var d = dx * dx + dy * dy;
-                if (best < 0 || d < bestD) {
-                    best = i;
-                    bestD = d;
-                }
-            }
-            if (best < 0) {
+        var room = DECODE_CHARS;
+        while (done < max && room > 0) {
+            if (_jobKey == null && !startNext(wx, wy)) {
                 break;
             }
-            decodeAt(best);
-            lastDecodedD2 = bestD;
+            var i = keys.indexOf(_jobKey as String);
+            if (i < 0) {
+                endJob(); // dropped while it was being read
+                continue;
+            }
+            var b = _jobBytes as Array<Number>;
+            var from = _jobAt;
+            var rm = _labRemap[i];
+            if (!_jobLabels) {
+                _jobAt = Corridor.decodeLines(b, from, from + room, _jobOut);
+            } else if (rm != null) {
+                _jobAt = Corridor.decodeLabels(b, from, from + room, rm, _jobOut);
+            } else {
+                _jobAt = b.size();
+            }
+            room -= _jobAt - from;
+            if (_jobAt < b.size()) {
+                break;
+            }
+            if (!_jobLabels) {
+                // The streets are ready to draw; their names follow.
+                _data[i] = _jobOut;
+                _enc[i] = null;
+                points += _jobOut.size();
+                var ls = _labEnc[i];
+                if (ls != null) {
+                    _jobLabels = true;
+                    _jobBytes = ls.toUtf8Array();
+                    _jobAt = 0;
+                    _jobOut = [] as Array<Number>;
+                    continue;
+                }
+            } else {
+                _lab[i] = (_jobOut.size() > 0) ? _jobOut : null;
+            }
+            _labEnc[i] = null;
+            _labRemap[i] = null;
+            decoded++;
             done++;
+            endJob();
         }
         return done;
     }
 
-    private function decodeAt(i as Number) as Array<Number> {
-        var s = _enc[i];
-        if (s == null) {
-            var d0 = _data[i];
-            return (d0 != null) ? d0 : ([] as Array<Number>);
+    // Part of a cell read, the rest still to come.
+    function decoding() as Boolean {
+        return _jobKey != null;
+    }
+
+    private function endJob() as Void {
+        _jobKey = null;
+        _jobBytes = null;
+        _jobOut = [] as Array<Number>;
+        _jobAt = 0;
+        _jobLabels = false;
+    }
+
+    private function startNext(wx as Double, wy as Double) as Boolean {
+        var best = -1;
+        var bestD = 0.0d;
+        for (var i = 0; i < _enc.size(); i++) {
+            if (_enc[i] == null) {
+                continue;
+            }
+            var dx = (cx[i] * Corridor.CELL_PX + Corridor.CELL_PX / 2).toDouble() - wx;
+            var dy = (cy[i] * Corridor.CELL_PX + Corridor.CELL_PX / 2).toDouble() - wy;
+            var d = dx * dx + dy * dy;
+            if (best < 0 || d < bestD) {
+                best = i;
+                bestD = d;
+            }
         }
-        var d = Corridor.decodeCell(s);
-        _data[i] = d;
-        _enc[i] = null;
-        points += d.size();
-        var ls = _labEnc[i];
-        var rm = _labRemap[i];
-        if (ls != null && rm != null) {
-            var lab = Corridor.decodeLabels(ls, rm);
-            _lab[i] = (lab.size() > 0) ? lab : null;
+        if (best < 0) {
+            return false;
         }
-        _labEnc[i] = null;
-        _labRemap[i] = null;
-        decoded++;
-        return d;
+        endJob();
+        _jobKey = keys[best];
+        _jobBytes = (_enc[best] as String).toUtf8Array();
+        lastDecodedD2 = bestD;
+        return true;
     }
 
     // Whether the cell under world pixel (wx, wy) is held.

@@ -330,7 +330,9 @@ class NavigateView extends WatchUi.View {
         _tick++;
         var moved = animate();
         var decoding = corridor.decodePending(1, _labX, _labY) > 0;
-        if (decoding) {
+        if (!decoding && corridor.decoding()) {
+            // A dense cell takes more than one tick; nothing new to draw yet.
+        } else if (decoding) {
             // Streets off the screen are read ahead quietly.
             var reach = (_w / 2) / currentZoom() + Corridor.CELL_PX * 0.75f;
             moved = moved || _overview || isPanned() || corridor.lastDecodedD2 < reach * reach;
@@ -2267,6 +2269,7 @@ class NavigateView extends WatchUi.View {
 
     // The note chip under the guidance chip: one at a time, most urgent first.
     private function walkNote() as Array? {
+        _shorter = [] as Array<String>;
         var fix = _gps.hasGoodFix(System.getTimer());
         // What he has to do about it comes before how he looks at the map.
         if (_ask == ASK_STATION) {
@@ -2306,6 +2309,7 @@ class NavigateView extends WatchUi.View {
         var typ = turnField(cur, 4);
         var kind = NavLogic.arrowFor(typ != null ? typ : "turn", turnField(cur, 5));
         if (kind == NavLogic.ARROW_ARRIVE) {
+            _shorter = arriveShorter();
             return [arriveText(), C_ROUTE];
         }
         if ("Station entrance".equals(turnField(cur, 6))) {
@@ -2316,7 +2320,6 @@ class NavigateView extends WatchUi.View {
             var onto = labelStreet(cur);
             var txt = (onto != null && onto.length() > 0) ? "Onto " + onto : "";
             var then = NavLogic.thenTurn(steps, turnField(cur + 1, 4), turnField(cur + 1, 5));
-            _shorter = [] as Array<String>;
             if (then.length() > 0) {
                 if (txt.length() > 0) {
                     _shorter = [onto + ", then " + then, txt] as Array<String>;
@@ -2451,10 +2454,8 @@ class NavigateView extends WatchUi.View {
             } else {
                 // Scrolling text can't be read while walking: the longest wording that fits.
                 var words = note[0] as String;
-                if (note[1] == C_TURN) {
-                    for (var i = 0; i < _shorter.size() && !pillFits(dc, words); i++) {
-                        words = _shorter[i];
-                    }
+                for (var i = 0; i < _shorter.size() && !pillFits(dc, words); i++) {
+                    words = _shorter[i];
                 }
                 drawPill(dc, 8, _w / 2, _noteCy, words, note[1] as Number, C_BANNER);
             }
@@ -2515,6 +2516,12 @@ class NavigateView extends WatchUi.View {
             }
         }
         return to;
+    }
+
+    // The same in fewer words, for a long name on a round screen.
+    private function arriveShorter() as Array<String> {
+        var to = legTo();
+        return [to, NavLogic.beforeSlash(to)] as Array<String>;
     }
 
     private function lineName(leg as Dictionary) as String {

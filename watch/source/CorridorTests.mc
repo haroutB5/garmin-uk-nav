@@ -75,6 +75,39 @@ function testCorridorMapHoldsAndCovers(logger as Test.Logger) as Boolean {
     return true;
 }
 
+// A dense cell (King's Cross: 1300 characters) crashed the FR255 and FR255S, whose
+// watchdog allows half of what the others do: it has to come in over several calls.
+(:test)
+function testCorridorDenseCellInSteps(logger as Test.Logger) as Boolean {
+    var line = "?E??_OY@cNCCSg@AC";
+    var enc = "";
+    for (var i = 0; i < 180; i++) {
+        enc += line;
+    }
+    var lab = "";
+    for (var j = 0; j < 100; j++) {
+        lab += "?C?gEoK?";
+    }
+    var m = new CorridorMap();
+    m.addPage({ "z" => 17, "c" => [[100, 200, enc, lab], [101, 200, line]], "nm" => ["Park Ln"], "more" => 0 });
+    Test.assertEqual(m.decodePending(1, 100 * 256.0d, 200 * 256.0d), 0);
+    Test.assert(m.decoding());
+    var calls = 1;
+    var got = 0;
+    while (got == 0 && calls < 20) {
+        got = m.decodePending(1, 100 * 256.0d, 200 * 256.0d);
+        calls++;
+    }
+    logger.debug("calls " + calls);
+    Test.assert(calls >= 4 && calls <= 6);
+    Test.assert(!m.decoding());
+    Test.assertEqual(m.points, 180 * Corridor.decodeCell(line).size());
+    Test.assertEqual(m.names[m.nameNear(100 * 256.0d + 120.0d, 200 * 256.0d + 105.0d, 1.0d, 0.0d, 20.0d)], "Park Ln");
+    Test.assertEqual(m.decodePending(5, 0.0d, 0.0d), 1);
+    Test.assertEqual(m.decodePending(5, 0.0d, 0.0d), 0);
+    return true;
+}
+
 (:test)
 function testPointAtAndBearing(logger as Test.Logger) as Boolean {
     var p = NavTestUtil.path(); // 300 m north, then 200 m east
