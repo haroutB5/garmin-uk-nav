@@ -1,4 +1,4 @@
-const CACHE_NAME = 'uknav-shell-v12';
+const CACHE_NAME = 'uknav-shell-v13';
 const SHELL_ASSETS = ['/', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', (event) => {
@@ -33,10 +33,10 @@ self.addEventListener('fetch', (event) => {
       .then((res) => {
         if (res.ok && SHELL_ASSETS.includes(url.pathname)) {
           const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          caches.open(CACHE_NAME).then((cache) => cache.put(url.pathname, clone));
         }
         return res;
       })
-      .catch(() => caches.match(event.request).then((hit) => hit || caches.match('/'))),
+      .catch(() => caches.match(url.pathname).then((hit) => hit || caches.match('/'))),
   );
 });

@@ -169,8 +169,21 @@ export interface StoredTileTarget {
   points: Coord[];
 }
 
+/** What a trip was planned from, so a timetable trip opened later can be planned again. */
+export interface StoredPlanQuery {
+  from: Coord;
+  to: Coord;
+  fromName: string;
+  toName: string;
+  pref: RoutePref;
+  /** Unix seconds */
+  at: number;
+}
+
 export interface StoredTrip {
   trip: Omit<TripResponse, 'tiles'>;
+  /** Public-transport trips only. */
+  plan?: StoredPlanQuery;
   legGeos: StoredLegGeo[];
   tileTargets: StoredTileTarget[];
   summary: string;

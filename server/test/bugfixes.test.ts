@@ -252,7 +252,7 @@ describe('OSRM and Google provider fixes', () => {
     const routes = await planOsrmRoute([51.51, -0.14], 'Start', [51.527, -0.123], 'Finish', 'walk', fetchImpl);
     expect(routes).toHaveLength(1);
     const turns = routes[0]!.legs[0]!.turns;
-    expect(turns.length).toBeLessThanOrEqual(14);
+    expect(turns).toHaveLength(18); // dropping turns left walkers without an instruction
     expect(turns[turns.length - 1]![4]).toBe('arr');
   });
 

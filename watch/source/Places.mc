@@ -22,6 +22,10 @@ module Places {
         return canSearch ? "Tap to set" : "Set in the phone page";
     }
 
+    // Shown until the server has said what is saved: never offer to set a place
+    // that may already be there.
+    const UNKNOWN = "Not loaded · Tap to retry";
+
     // "lat,lon" for the route planner, falling back to the saved query.
     function destination(place as Dictionary) as String {
         if (place["lat"] != null && place["lon"] != null) {
@@ -178,9 +182,8 @@ class PlaceSaveDelegate extends WatchUi.BehaviorDelegate {
 module PlacesMenu {
     function open(home as HomeView, gps as GpsTracker) as Void {
         var menu = new WatchUi.Menu2({ :title => "Home & Work" });
-        var can = SearchFlow.available();
-        menu.addItem(new WatchUi.MenuItem("Home", Places.subtitle(home.getPlace(Places.HOME), can), Places.HOME, {}));
-        menu.addItem(new WatchUi.MenuItem("Work", Places.subtitle(home.getPlace(Places.WORK), can), Places.WORK, {}));
+        menu.addItem(new WatchUi.MenuItem("Home", home.placeText(Places.HOME), Places.HOME, {}));
+        menu.addItem(new WatchUi.MenuItem("Work", home.placeText(Places.WORK), Places.WORK, {}));
         WatchUi.pushView(menu, new PlacesMenuDelegate(home, gps), WatchUi.SLIDE_LEFT);
     }
 }
@@ -198,6 +201,13 @@ class PlacesMenuDelegate extends WatchUi.Menu2InputDelegate {
     function onSelect(item as WatchUi.MenuItem) as Void {
         var slot = item.getId() as String;
         var place = _home.getPlace(slot);
+        if (place == null && !_home.placesKnown()) {
+            // Not loaded: back to the main menu's screen and try again.
+            WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
+            WatchUi.popView(WatchUi.SLIDE_DOWN);
+            _home.refreshAndReopen();
+            return;
+        }
         var menu = new WatchUi.Menu2({ :title => Places.title(slot) });
         if (SearchFlow.available()) {
             menu.addItem(new WatchUi.MenuItem((place != null) ? "Change" : "Set", "Search for a new place", "change", {}));

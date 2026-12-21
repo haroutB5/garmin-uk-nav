@@ -1,30 +1,34 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { createAuthMiddleware, signNavTile } from './auth.js';
 import {
   BYTE_BUDGETS,
   enforceHomeBudget,
   enforceNearbyBudget,
+  enforceRerouteBudget,
   enforceTripBudget,
   jsonByteLength,
 } from './budget.js';
 import { loadConfig, type ServerConfig } from './config.js';
 import { cellsAlong, corridorCellsForTrip, corridorPage, parseCellKeys } from './corridor.js';
 import { createStore, type Store } from './db.js';
+import { UpstreamError } from './errors.js';
 import { parseLatLon } from './geo.js';
 import {
   applyRerouteToStored,
   clampNavParams,
+  clampWalkPts,
   computeReroute,
+  parseHeading,
   renderNavTile,
   resolveStopCoords,
   withNavGeometry,
 } from './nav.js';
 import { geocodeUK } from './providers/geocode.js';
 import { reverseGeocodeUK, suggestPlacesWebUK } from './providers/address.js';
-import { planUkJourney } from './providers/planner.js';
+import { planUkJourney, refreshStaleTrip, type PlannerDeps } from './providers/planner.js';
 import { suggestPlacesUK } from './providers/suggest.js';
 import { getTflNearby } from './providers/tfl.js';
 import {
@@ -119,7 +123,21 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
       fetchImpl,
     });
 
+  const plannerDeps: PlannerDeps = {
+    store,
+    tflAppKey: config.tflAppKey,
+    googleMapsApiKey: config.googleMapsApiKey,
+    fetchImpl,
+  };
+
   const app = new Hono();
+
+  // Always JSON, so the watch and the web page can tell what went wrong.
+  app.onError((err, c) => {
+    if (err instanceof UpstreamError) return c.json({ err: 'upstream' }, 503);
+    console.error(`[err] ${c.req.method} ${new URL(c.req.url).pathname}: ${err.name}: ${err.message}`);
+    return c.json({ err: 'server_error' }, 500);
+  });
 
   if (shouldLogRequests()) {
     app.use('/api/*', async (c, next) => {
@@ -140,7 +158,7 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
 
   // --- Public health check ---
   app.get('/api/health', (c) => {
-    return c.json({ ok: true, service: 'garmin-uk-nav', version: '0.4.1', storage: store.backend });
+    return c.json({ ok: true, service: 'garmin-uk-nav', version: '0.5.0', storage: store.backend });
   });
 
   // --- Watch home screen (Budget <= 3 KB) ---
@@ -174,7 +192,8 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
       const stops = await getTflNearby(lat, lon, config.tflAppKey, fetchImpl);
       return c.json(enforceNearbyBudget({ stops }));
     } catch {
-      return c.json({ stops: [] });
+      // Not an empty list: that reads as "no stops here".
+      return c.json({ err: 'upstream' }, 503);
     }
   });
 
@@ -195,10 +214,7 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
     }
 
     const result = await planUkJourney(from, to, mode, {
-      store,
-      tflAppKey: config.tflAppKey,
-      googleMapsApiKey: config.googleMapsApiKey,
-      fetchImpl,
+      ...plannerDeps,
       near: parseLatLon(c.req.query('near') ?? ''),
       fromName: c.req.query('fromName') ?? undefined,
       toName: c.req.query('toName') ?? undefined,
@@ -248,11 +264,17 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
   });
 
   // --- Full watch trip itinerary + signed tile descriptors (Budget <= 8 KB) ---
+  // ?np=<walking points the watch can take>  ?fresh=1: plan an old timetable again
+  // (the answer then has a new trip id).
   app.get('/api/trip/:id', async (c) => {
-    const id = c.req.param('id');
-    const stored = await store.getTrip(id);
+    let id = c.req.param('id');
+    let stored = await store.getTrip(id);
     if (!stored) {
       return c.json({ err: 'trip_not_found' }, 404);
+    }
+    if (c.req.query('fresh') === '1') {
+      const next = await refreshStaleTrip(id, stored, plannerDeps);
+      if (next) ({ id, stored } = next);
     }
 
     const w = clampTileSize(Number.parseInt(c.req.query('w') ?? '454', 10), 454);
@@ -279,7 +301,7 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
 
     const nt = signNavTile(config.watchApiToken, id);
     const payload = enforceTripBudget({
-      ...withNavGeometry(stored.trip, stored),
+      ...withNavGeometry(stored.trip, stored, clampWalkPts(c.req.query('np'))),
       tiles,
       ...(nt ? { nt } : {}),
     });
@@ -368,8 +390,8 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
     return c.json(page);
   });
 
-  // --- Navigate: off-route, new walking path to the end of the current leg (Budget <= 3 KB) ---
-  // /api/reroute?from=lat,lon&to=lat,lon[&trip=<id>&leg=<n>&mode=walk|cycle&name=<dest>]
+  // --- Navigate: off-route, new walking path to the end of the current leg (Budget <= 6 KB) ---
+  // /api/reroute?from=lat,lon&to=lat,lon[&trip=<id>&leg=<n>&mode=walk|cycle&name=<dest>&np=<walking points>]
   app.get('/api/reroute', async (c) => {
     const from = parseLatLon(c.req.query('from') ?? '');
     const tripId = (c.req.query('trip') ?? '').trim();
@@ -390,7 +412,7 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
 
     let result: Awaited<ReturnType<typeof computeReroute>> = null;
     try {
-      result = await computeReroute(from, to, mode, name, Math.max(0, legIndex), fetchImpl);
+      result = await computeReroute(from, to, mode, name, Math.max(0, legIndex), fetchImpl, clampWalkPts(c.req.query('np')), parseHeading(c.req.query('hdg')));
     } catch {
       result = null;
     }
@@ -398,13 +420,11 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
       return c.json({ err: 'no_route' }, 502);
     }
 
-    const { res } = result;
-    while (jsonByteLength(res) > BYTE_BUDGETS.reroute && res.turns.length > 4) {
-      res.turns.splice(res.turns.length - 2, 1);
-    }
-    if (stored && storedLeg && applyRerouteToStored(stored, legIndex, result.poly, res)) {
+    // Store every turn before the answer is cut to size for the watch.
+    if (stored && storedLeg && applyRerouteToStored(stored, legIndex, result.poly, result.res)) {
       await store.saveTrip(tripId, stored);
     }
+    const res = enforceRerouteBudget({ ...result.res });
     // The new route's streets ride along (only cells the watch doesn't hold), so
     // the map is right the moment the new route shows. `more` = fetch the rest
     // with /api/nav-corridor.
@@ -414,7 +434,7 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
           cellsAlong(result.poly),
           parseCellKeys(c.req.query('have')),
           { dataDir: config.dataDir, fetchImpl },
-          BYTE_BUDGETS.rerouteCorridor,
+          BYTE_BUDGETS.rerouteTotal - jsonByteLength(res) - 10, // `,"cor":` and closing
         );
         return c.json({ ...res, cor });
       } catch {
@@ -424,8 +444,19 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
     return c.json(res);
   });
 
+  /** The request body when it is a JSON object, else null ("null", a list, or not JSON). */
+  async function readBody(c: Context): Promise<Record<string, unknown> | null> {
+    try {
+      const body: unknown = await c.req.json();
+      return body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
+  }
+  const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+
   // --- Place resolution shared by favourites and Home/Work ---
-  type PlaceBody = { id?: string; n?: string; q?: string; lat?: number; lon?: number; near?: string };
+  type PlaceBody = Record<string, unknown>;
   type PlaceInput = { n: string; q: string; lat: number; lon: number };
 
   /** Validates a place body and resolves its coordinates (postcode/place search if lat/lon are absent). */
@@ -434,6 +465,9 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
     const q = (typeof body.q === 'string' ? body.q : '').trim();
     if (!n || !q) {
       return { err: 'missing_fields' };
+    }
+    if (typeof body.lat === 'number' && typeof body.lon === 'number' && (Math.abs(body.lat) > 90 || Math.abs(body.lon) > 180)) {
+      return { err: 'invalid_coords' };
     }
     let lat = typeof body.lat === 'number' && Number.isFinite(body.lat) ? body.lat : NaN;
     let lon = typeof body.lon === 'number' && Number.isFinite(body.lon) ? body.lon : NaN;
@@ -463,21 +497,19 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
   });
 
   app.post('/api/favourites', async (c) => {
-    let body: PlaceBody;
-    try {
-      body = await c.req.json();
-    } catch {
+    const body = await readBody(c);
+    if (!body) {
       return c.json({ err: 'invalid_json' }, 400);
     }
     // "home" and "work" belong to /api/places so a favourite can never shadow them.
-    if (typeof body.id === 'string' && isPlaceSlot(body.id.trim().toLowerCase())) {
+    if (typeof body.id === 'string' && isPlaceSlot(str(body.id).toLowerCase())) {
       return c.json({ err: 'reserved_id' }, 400);
     }
     const r = await resolvePlace(body);
     if ('err' in r) {
       return c.json({ err: r.err }, 400);
     }
-    const fav = await store.addFavourite({ id: body.id, ...r.place });
+    const fav = await store.addFavourite({ id: str(body.id) || undefined, ...r.place });
     return c.json(fav, 201);
   });
 
@@ -501,10 +533,8 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
     if (!isPlaceSlot(slot)) {
       return c.json({ err: 'unknown_slot' }, 404);
     }
-    let body: PlaceBody;
-    try {
-      body = await c.req.json();
-    } catch {
+    const body = await readBody(c);
+    if (!body) {
       return c.json({ err: 'invalid_json' }, 400);
     }
     const r = await resolvePlace(body);
@@ -527,16 +557,14 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
 
   // --- Send-to-Watch Queue ---
   app.post('/api/queue', async (c) => {
-    let body: { tripId?: string; from?: string; fromName?: string; to?: string; toName?: string; mode?: string; pref?: string; near?: string };
-    try {
-      body = await c.req.json();
-    } catch {
+    const body = await readBody(c);
+    if (!body) {
       return c.json({ err: 'invalid_json' }, 400);
     }
 
     // Queue an already-planned trip by ID
-    if (body.tripId) {
-      const stored = await store.getTrip(body.tripId.trim());
+    if (body.tripId !== undefined && body.tripId !== null && body.tripId !== '') {
+      const stored = await store.getTrip(str(body.tripId));
       if (!stored) {
         return c.json({ err: 'trip_not_found' }, 404);
       }
@@ -552,24 +580,21 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
       return c.json({ ok: true, queued });
     }
 
-    const from = (body.from ?? '').trim();
-    const to = (body.to ?? '').trim();
+    const from = str(body.from);
+    const to = str(body.to);
     if (!from || !to) {
       return c.json({ err: 'missing_params' }, 400);
     }
 
-    const rawMode = (body.mode ?? 'transit').toLowerCase();
+    const rawMode = (str(body.mode) || 'transit').toLowerCase();
     const mode: PlanMode =
       rawMode === 'walk' || rawMode === 'cycle' ? rawMode : 'transit';
-    const rawPref = (body.pref ?? 'classic').toLowerCase();
+    const rawPref = (str(body.pref) || 'classic').toLowerCase();
     const pref: RoutePref =
       rawPref === 'direct' || rawPref === 'lesswalk' ? rawPref : 'classic';
 
     const result = await planUkJourney(from, to, mode, {
-      store,
-      tflAppKey: config.tflAppKey,
-      googleMapsApiKey: config.googleMapsApiKey,
-      fetchImpl,
+      ...plannerDeps,
       near: parseLatLon(typeof body.near === 'string' ? body.near : ''),
       fromName: typeof body.fromName === 'string' ? body.fromName : undefined,
       toName: typeof body.toName === 'string' ? body.toName : undefined,

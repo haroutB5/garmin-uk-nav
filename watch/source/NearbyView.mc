@@ -1,5 +1,6 @@
 import Toybox.Graphics;
 import Toybox.Lang;
+import Toybox.System;
 import Toybox.Timer;
 import Toybox.WatchUi;
 
@@ -11,6 +12,14 @@ class NearbyView extends WatchUi.View {
     private var _mq as Marquee = new Marquee();
     private var _gpsTimer as Timer.Timer? = null;
     private var _gpsWaitTicks as Number = 0;
+    // Refreshed by itself while the screen is open; the minutes count down in between.
+    const REFRESH_S = 30;
+    private var _busy as Boolean = false;
+    private var _useApprox as Boolean = false;
+    private var _failed as Boolean = false;
+    private var _loadedMs as Number = 0;
+    private var _ticks as Number = 0;
+    private var _refreshTimer as Timer.Timer? = null;
 
     function initialize(gps as GpsTracker) {
         View.initialize();
@@ -21,10 +30,29 @@ class NearbyView extends WatchUi.View {
         _mq.start();
         _gps.refresh();
         refresh();
+        var t = new Timer.Timer();
+        t.start(method(:onRefreshTimer), 10000, true);
+        _refreshTimer = t;
+    }
+
+    function onRefreshTimer() as Void {
+        _ticks++;
+        if (_ticks * 10 >= REFRESH_S && _stops.size() > 0) {
+            _ticks = 0;
+            _gps.refresh();
+            refresh();
+        } else {
+            WatchUi.requestUpdate();
+        }
     }
 
     function onHide() as Void {
         _mq.stop();
+        var t = _refreshTimer;
+        if (t != null) {
+            t.stop();
+            _refreshTimer = null;
+        }
         stopGpsWait();
     }
 
@@ -36,19 +64,27 @@ class NearbyView extends WatchUi.View {
     }
 
     function onGpsWait() as Void {
-        if (_gps.hasFix) {
+        if (_gps.readyToPlan(System.getTimer())) {
             stopGpsWait();
             refresh();
             return;
         }
         _gpsWaitTicks++;
+        if (_gpsWaitTicks >= 12 && _gps.hasApprox) {
+            // Indoors with no live fix: the last place the watch knows is a
+            // better answer than waiting for ever.
+            stopGpsWait();
+            _useApprox = true;
+            refresh();
+            return;
+        }
         if (_gpsWaitTicks % 5 == 0) {
             _gps.refresh();
         }
     }
 
     function refresh() as Void {
-        if (!_gps.hasFix) {
+        if (!_gps.readyToPlan(System.getTimer()) && !_useApprox) {
             // Never look up stops around the built-in default position.
             _status = "Waiting for GPS...";
             WatchUi.requestUpdate();
@@ -61,6 +97,11 @@ class NearbyView extends WatchUi.View {
             }
             return;
         }
+        if (_busy) {
+            return;
+        }
+        _busy = true;
+        _useApprox = false;
         _status = "Loading departures...";
         WatchUi.requestUpdate();
         ApiClient.fetchNearby(_gps.lat, _gps.lon, method(:onNearbyResponse));
@@ -81,11 +122,23 @@ class NearbyView extends WatchUi.View {
     }
 
     function onNearbyResponse(code as Number, data as Dictionary or String or Null) as Void {
+        _busy = false;
+        _ticks = 0;
+        _failed = code != 200;
         if (code == 200 && data instanceof Dictionary) {
             var d = data as Dictionary;
             if (d["stops"] instanceof Array) {
+                // Stay on the stop being read, wherever it is in the new list.
+                var name = (_index < _stops.size()) ? _stops[_index]["n"] : null;
                 _stops = d["stops"] as Array<Dictionary>;
+                _loadedMs = System.getTimer();
                 _index = 0;
+                for (var i = 0; name instanceof String && i < _stops.size(); i++) {
+                    if ((name as String).equals(_stops[i]["n"] as Object?)) {
+                        _index = i;
+                        break;
+                    }
+                }
                 _status = (_stops.size() == 0) ? "No stops nearby" : "";
             } else {
                 _status = "No stops nearby";
@@ -110,11 +163,16 @@ class NearbyView extends WatchUi.View {
 
         var stop = _stops[_index] as Dictionary;
         var name = (stop["n"] instanceof String) ? (stop["n"] as String) : "Stop";
-        var dist = GeoMath.isNum(stop["dist"]) ? GeoMath.formatDist(stop["dist"] as Numeric) : "";
+        var dist = GeoMath.isNum(stop["dist"] as Object?) ? GeoMath.formatDist(stop["dist"] as Numeric) : "";
         var header = (_index + 1).toString() + "/" + _stops.size().toString() + " · " + dist;
 
-        dc.setColor(Graphics.COLOR_LT_GRAY, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(w / 2, (h * 10) / 100, Graphics.FONT_XTINY, header, Graphics.TEXT_JUSTIFY_CENTER);
+        // Old times are marked, not passed off as live ones.
+        var oldMin = (System.getTimer() - _loadedMs) / 60000;
+        if (_failed) {
+            header = "Not live · " + oldMin.toString() + " min old";
+        }
+        dc.setColor(_failed ? 0xF59E0B : Graphics.COLOR_LT_GRAY, Graphics.COLOR_TRANSPARENT);
+        _mq.drawCentered(dc, 1, (h * 10) / 100, Graphics.FONT_XTINY, header);
 
         dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
         // Long stop names ("Northumberland Avenue / Trafalgar Square") scroll.
@@ -144,7 +202,7 @@ class NearbyView extends WatchUi.View {
 
             var ln = (dep["ln"] instanceof String) ? (dep["ln"] as String) : "";
             var dir = (dep["dir"] instanceof String) ? (dep["dir"] as String) : "";
-            var mins = GeoMath.isNum(dep["min"]) ? (dep["min"] as Numeric).toNumber() : 0;
+            var mins = GeoMath.isNum(dep["min"] as Object?) ? (dep["min"] as Numeric).toNumber() - oldMin : 0;
             var minStr = (mins <= 0) ? "Due" : (mins.toString() + "m");
 
             // Text column runs from the bar to just left of the countdown.

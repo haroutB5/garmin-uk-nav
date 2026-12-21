@@ -1,7 +1,8 @@
 import { getLineColor } from '../colors.js';
-import { douglasPeucker, round5 } from '../geo.js';
+import { isRetryableStatus, UpstreamError } from '../errors.js';
+import { douglasPeucker, round5, STORED_WALK_PTS } from '../geo.js';
 import type { Coord, PlanMode, TransitMode, WalkTurn } from '../types.js';
-import { collapseStraight, makeTurn, osrmMod, osrmType, withArrival } from '../turns.js';
+import { capTurns, collapseStraight, makeTurn, osrmMod, osrmType, withArrival } from '../turns.js';
 import { formatHHMM, type PlannedRouteCandidate } from './tfl.js';
 
 interface OsrmResponse {
@@ -55,14 +56,23 @@ export async function routeOsrmPath(
   mode: PlanMode,
   toLabel: string,
   fetchImpl: typeof fetch = fetch,
+  /** Set off within 60° of this direction (degrees from north). */
+  heading?: number,
 ): Promise<OsrmPath | null> {
-  const url = `${osrmBaseUrl(mode)}/${round5(fromCoord[1])},${round5(fromCoord[0])};${round5(toCoord[1])},${round5(toCoord[0])}?overview=full&geometries=geojson&steps=true`;
-  const res = await fetchImpl(url, {
-    headers: { 'User-Agent': 'garmin-uk-nav/0.3.0 (https://github.com/haroutB5/garmin-uk-nav)' },
-    signal: AbortSignal.timeout(8000),
-  });
-  if (!res.ok) return null;
-  const data = (await res.json()) as OsrmResponse;
+  const bearings = heading === undefined ? '' : `&bearings=${heading},60;`;
+  const url = `${osrmBaseUrl(mode)}/${round5(fromCoord[1])},${round5(fromCoord[0])};${round5(toCoord[1])},${round5(toCoord[0])}?overview=full&geometries=geojson&steps=true${bearings}`;
+  let data: OsrmResponse;
+  try {
+    const res = await fetchImpl(url, {
+      headers: { 'User-Agent': 'garmin-uk-nav/0.5.0 (https://github.com/haroutB5/garmin-uk-nav)' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (isRetryableStatus(res.status)) throw new UpstreamError('OSRM');
+    if (!res.ok) return null;
+    data = (await res.json()) as OsrmResponse;
+  } catch {
+    throw new UpstreamError('OSRM');
+  }
   const route = data.routes?.[0];
   if (!route) return null;
 
@@ -82,12 +92,7 @@ export async function routeOsrmPath(
         s.maneuver?.exit,
       );
     });
-  const collapsed = collapseStraight(rawTurns);
-  // Keep at most 14 turns while always preserving the final (arrival) turn.
-  const turns =
-    collapsed.length > 14
-      ? [...collapsed.slice(0, 13), collapsed[collapsed.length - 1]!]
-      : collapsed;
+  const turns = capTurns(collapseStraight(rawTurns));
   return {
     sec: Math.max(60, Math.round(route.duration ?? 60)),
     dist: Math.max(0, Math.round(route.distance ?? 0)),
@@ -116,7 +121,7 @@ export async function planOsrmRoute(
   const ln = m === 'cycle' ? 'Cycle' : 'Walk';
   const c = getLineColor(ln, m);
 
-  const poly = path.raw.length >= 2 ? douglasPeucker(path.raw, 6, 80) : [fromCoord, toCoord];
+  const poly = path.raw.length >= 2 ? douglasPeucker(path.raw, 4, STORED_WALK_PTS) : [fromCoord, toCoord];
   const finalTurns = withArrival(turns, poly[poly.length - 1] ?? toCoord, toLabel);
 
   return [

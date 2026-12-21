@@ -187,9 +187,14 @@ function perpendicularDistanceMeters(pt: Coord, lineStart: Coord, lineEnd: Coord
   return Math.hypot(x0 - projX, y0 - projY);
 }
 
+/** Points kept per stored walking leg; each client is sent as many as it can take (nav.ts). */
+export const STORED_WALK_PTS = 240;
+
 /**
  * Douglas-Peucker polyline simplification with tolerance in meters.
- * Optionally enforces a maximum point count by increasing tolerance.
+ * Optionally enforces a maximum point count by increasing tolerance, then
+ * narrows it down again so as many of the allowed points as possible are used
+ * (a line that cuts corners reads as "off route" on the watch).
  */
 export function douglasPeucker(
   points: Coord[],
@@ -226,10 +231,24 @@ export function douglasPeucker(
   let eps = toleranceMeters;
   let result = simplify(points, eps);
   let guard = 0;
+  let tooFine = eps;
   while (result.length > maxPoints && guard < 12) {
+    tooFine = eps;
     eps *= 1.6;
     result = simplify(points, eps);
     guard++;
+  }
+  if (guard > 0 && result.length <= maxPoints) {
+    for (let i = 0; i < 5; i++) {
+      const mid = (tooFine + eps) / 2;
+      const r = simplify(points, mid);
+      if (r.length <= maxPoints) {
+        eps = mid;
+        result = r;
+      } else {
+        tooFine = mid;
+      }
+    }
   }
 
   return result.map(roundCoord);

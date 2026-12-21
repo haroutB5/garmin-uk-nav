@@ -36,6 +36,7 @@ class Marquee {
     const EDGE_PAD = 6;
 
     private var _visible as Boolean = false;
+    private var _round as Boolean? = null;
     private var _timer as Timer.Timer? = null;
     private var _overflowSinceTick as Boolean = false;
     // slot id -> [text, firstSeenMs]
@@ -221,7 +222,13 @@ class Marquee {
     function chordBounds(dc as Graphics.Dc, y as Number, h as Number) as [Number, Number] {
         var w = dc.getWidth();
         var sh = dc.getHeight();
-        if (System.getDeviceSettings().screenShape != System.SCREEN_SHAPE_ROUND) {
+        var round = _round;
+        if (round == null) {
+            // Asked once: reading the settings on every row of every frame is slow.
+            round = System.getDeviceSettings().screenShape == System.SCREEN_SHAPE_ROUND;
+            _round = round;
+        }
+        if (!round) {
             return [EDGE_PAD, w - EDGE_PAD];
         }
         var r = w / 2.0;

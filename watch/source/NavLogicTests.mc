@@ -160,22 +160,250 @@ function testAlerts(logger as Test.Logger) as Boolean {
     return true;
 }
 
+// Walks for the off-route tests: a grid of streets (a corner every 150 m) with
+// GPS error that drifts like the real thing: each second it keeps most of the
+// last second's error and gets a small random push.
 (:test)
-function testOffRoute(logger as Test.Logger) as Boolean {
-    // On route: timer cleared
-    Test.assertEqual(NavLogic.offRouteSince(12.0f, 6.0f, -1, 1000), -1);
-    // 50 m off with a good fix starts the timer
-    var since = NavLogic.offRouteSince(50.0f, 6.0f, -1, 1000);
-    Test.assertEqual(since, 1000);
-    Test.assert(!NavLogic.isOffRoute(since, 6000));
-    since = NavLogic.offRouteSince(55.0f, 6.0f, since, 11000);
-    Test.assertEqual(since, 1000);
-    Test.assert(NavLogic.isOffRoute(since, 11000));
-    // Back on route resets
-    Test.assertEqual(NavLogic.offRouteSince(10.0f, 6.0f, since, 12000), -1);
-    Test.assert(!NavLogic.isOffRoute(-1, 12000));
-    // Poor fix (40 m accuracy): 50 m off is still within the margin
-    Test.assertEqual(NavLogic.offRouteSince(50.0f, 40.0f, -1, 1000), -1);
+class WalkSim {
+    private var _seed as Number;
+    private var _ex as Float = 0.0f;
+    private var _ey as Float = 0.0f;
+    var path as NavPath;
+    var off as OffRoute = new OffRoute();
+    var now as Number = 0;
+
+    function initialize(seed as Number) {
+        _seed = seed;
+        var lat0 = 51.5150d;
+        var lon0 = -0.1420d;
+        var kx = 111320.0d * Math.cos(lat0 * Math.PI / 180.0d);
+        var pts = [] as Array<Array<Double>>;
+        for (var i = 0; i <= 8; i++) {
+            var n = ((i + 1) / 2) * 150.0d;
+            var e = (i / 2) * 150.0d;
+            pts.add([lat0 + n / 111320.0d, lon0 + e / kx] as Array<Double>);
+        }
+        path = new NavPath(pts);
+    }
+
+    // About normal: sum of uniform numbers, -1.7 .. 1.7
+    private function rnd() as Float {
+        var sum = 0.0f;
+        for (var i = 0; i < 4; i++) {
+            _seed = (_seed * 1103515 + 12345) & 0x7FFFFFF;
+            sum += ((_seed >> 8) & 0xFFFF) / 65536.0f - 0.5f;
+        }
+        return sum * 1.73f;
+    }
+
+    // One second at the true place (x, y), error of `sigma` metres.
+    function fix(x as Float, y as Float, sigma as Float, accuracyM as Float) as Boolean {
+        now += 1000;
+        _ex = _ex * 0.93f + rnd() * sigma * 0.37f;
+        _ey = _ey * 0.93f + rnd() * sigma * 0.37f;
+        path.project(x + _ex, y + _ey, path.lastSeg);
+        return off.onFix(x + _ex, y + _ey, path.lastAlong, path.lastPerp, accuracyM, now);
+    }
+}
+
+(:test)
+function testOffRouteJitterNeverReroutes(logger as Test.Logger) as Boolean {
+    // The whole 1.2 km on the right streets, with good, usable and poor GPS.
+    // [error in metres, what the watch says its accuracy is]
+    var cases = [[8.0f, 6.0f], [14.0f, 15.0f], [24.0f, 40.0f]] as Array<Array<Float>>;
+    var worst = 0.0f;
+    for (var c = 0; c < cases.size(); c++) {
+        for (var seed = 1; seed <= 4; seed++) {
+            var w = new WalkSim(seed * 7919 + c);
+            for (var a = 0.0f; a < w.path.total; a += 1.4f) {
+                var xy = w.path.xyAt(a);
+                Test.assert(!w.fix(xy[0], xy[1], cases[c][0], cases[c][1]));
+                if (w.path.lastPerp > worst) { worst = w.path.lastPerp; }
+            }
+        }
+    }
+    logger.debug("worst sideways error " + worst.format("%.0f") + " m, no reroute");
+    // The noise must be strong enough to mean something.
+    Test.assert(worst > 30.0f);
+    return true;
+}
+
+(:test)
+function testOffRouteSidewaysDrift(logger as Test.Logger) as Boolean {
+    // 40 m to the side for half a minute between tall buildings, still walking
+    // north with the route: no reroute. (The watch calls such fixes good.)
+    var p = NavTestUtil.path();
+    var o = new OffRoute();
+    for (var i = 0; i < 30; i++) {
+        p.project(40.0f, 20.0f + i * 1.4f, 0);
+        Test.assert(!o.onFix(40.0f, 20.0f + i * 1.4f, p.lastAlong, p.lastPerp, 6.0f, i * 1000));
+    }
+    Test.assert(o.straying());
+    // Back on it: forgotten.
+    p.project(5.0f, 70.0f, 0);
+    o.onFix(5.0f, 70.0f, p.lastAlong, p.lastPerp, 6.0f, 31000);
+    Test.assert(!o.straying());
+    // Standing still 40 m away (a coffee): nothing to reroute.
+    for (var i = 0; i < 60; i++) {
+        Test.assert(!o.onFix(40.0f, 70.0f, 70.0f, 40.0f, 6.0f, 40000 + i * 1000));
+    }
+    return true;
+}
+
+(:test)
+function testOffRouteRealWrongTurn(logger as Test.Logger) as Boolean {
+    // Straight on past the first corner (the route turns right), and a wrong turn
+    // left halfway up a street: both found within 50 m with good GPS.
+    var worst = 0.0f;
+    for (var seed = 1; seed <= 4; seed++) {
+        for (var turn = 0; turn < 2; turn++) {
+            var w = new WalkSim(seed * 104729 + turn);
+            var foundAt = -1.0f;
+            for (var a = 0.0f; a < 150.0f; a += 1.4f) {
+                w.fix(0.0f, a, 5.0f, 6.0f);
+                if (turn == 1 && a > 80.0f) { break; }
+            }
+            for (var d = 0.0f; d < 150.0f && foundAt < 0.0f; d += 1.4f) {
+                var hit = (turn == 0) ? w.fix(0.0f, 150.0f + d, 5.0f, 6.0f) : w.fix(-d, 80.0f, 5.0f, 6.0f);
+                if (hit) { foundAt = d; }
+            }
+            Test.assert(foundAt > 0.0f);
+            if (foundAt > worst) { worst = foundAt; }
+        }
+    }
+    logger.debug("wrong turn found after at most " + worst.format("%.0f") + " m");
+    Test.assert(worst <= 58.0f);
+    // A usable fix needs a bit more, a poor one more still, but it is found.
+    var w2 = new WalkSim(99);
+    var at = -1.0f;
+    for (var d = 0.0f; d < 200.0f && at < 0.0f; d += 1.4f) {
+        if (w2.fix(-d, 80.0f, 12.0f, 15.0f)) { at = d; }
+    }
+    logger.debug("usable GPS: after " + at.format("%.0f") + " m");
+    Test.assert(at > 0.0f && at < 90.0f);
+    return true;
+}
+
+(:test)
+function testRerouteWait(logger as Test.Logger) as Boolean {
+    Test.assertEqual(NavLogic.rerouteWaitMs(0), 15000);
+    Test.assertEqual(NavLogic.rerouteWaitMs(1), 10000);
+    Test.assertEqual(NavLogic.rerouteWaitMs(2), 20000);
+    Test.assertEqual(NavLogic.rerouteWaitMs(9), 45000);
+    return true;
+}
+
+(:test)
+function testRoughStops(logger as Test.Logger) as Boolean {
+    var s = NavLogic.evenStops(900.0f, 3);
+    Test.assertEqual(s.size(), 3);
+    Test.assert(NavLogic.absF(s[0] - 300.0f) < 0.1f && NavLogic.absF(s[2] - 900.0f) < 0.1f);
+    // The last stop is reached where the line ends, however wrong the others are.
+    Test.assertEqual(NavLogic.stopsLeftByAlong(s, 700.0f, NavLogic.STOP_NEAR_M), 1);
+    Test.assertEqual(NavLogic.stopsLeftByAlong(s, 850.0f, NavLogic.STOP_NEAR_M), 0);
+    Test.assertEqual(NavLogic.beforeSlash("Aldwych / Drury Lane"), "Aldwych");
+    Test.assertEqual(NavLogic.beforeSlash("Victoria"), "Victoria");
+    return true;
+}
+
+(:test)
+function testMissedTurn(logger as Test.Logger) as Boolean {
+    // Walks north past a turn at y = 0, one fix every 1.3 m.
+    var ta = new TurnAround();
+    var at = -1.0f;
+    for (var y = -20.0f; y < 60.0f && at < 0.0f; y += 1.3f) {
+        var off = (y > 0.0f) ? 180.0f : 0.0f;
+        if (ta.onTurn(NavLogic.absF(y), off, true, true, 6.0f) == NavLogic.EV_SHOW) {
+            at = y;
+        }
+    }
+    logger.debug("told " + at + " m past the turn");
+    Test.assert(ta.active && at >= 20.0f && at <= 25.0f);
+    // Across a wide road first, then into the street: nothing.
+    ta = new TurnAround();
+    for (var y = 0.0f; y < 18.0f; y += 1.3f) {
+        Test.assertEqual(ta.onTurn(y, 180.0f, true, true, 6.0f), NavLogic.EV_NONE);
+    }
+    Test.assertEqual(ta.onTurn(25.0f, 90.0f, true, true, 6.0f), NavLogic.EV_NONE);
+    // A weak fix needs more; standing still or a route point that moves on never counts.
+    for (var i = 0; i < 6; i++) {
+        Test.assertEqual(ta.onTurn(28.0f, 180.0f, true, true, 15.0f), NavLogic.EV_NONE);
+        Test.assertEqual(ta.onTurn(40.0f, 180.0f, true, false, 6.0f), NavLogic.EV_NONE);
+        Test.assertEqual(ta.onTurn(40.0f, 180.0f, false, true, 6.0f), NavLogic.EV_NONE);
+    }
+    Test.assert(!ta.active);
+    return true;
+}
+
+(:test)
+function testTurnAroundWantsReroute(logger as Test.Logger) as Boolean {
+    var p = NavTestUtil.path();
+    var ta = new TurnAround();
+    var y = 200.0f;
+    while (!ta.active) {
+        y -= 1.4f;
+        TaFeed.fix(ta, p, 0.0f, y, 180.0f, 1.4f);
+    }
+    Test.assert(!ta.wantsReroute());
+    var shown = y;
+    while (!ta.wantsReroute() && y > 20.0f) {
+        y -= 1.4f;
+        TaFeed.fix(ta, p, 0.0f, y, 180.0f, 1.4f);
+    }
+    Test.assert(NavTestUtil.near(shown - y, 50.0f, 3.0f));
+    ta.rerouteAsked();
+    Test.assert(!ta.wantsReroute());
+    return true;
+}
+
+(:test)
+function testSecondsToEnd(logger as Test.Logger) as Boolean {
+    var legs = [
+        { "m" => "walk", "mins" => 5 },
+        { "m" => "tube", "mins" => 10, "dep" => "14:20", "arr" => "14:30" },
+        { "m" => "walk", "mins" => 4 }
+    ] as Array<Dictionary>;
+    var at = 14 * 3600 + 5 * 60;
+    // 14:05, 3 min of walking left: on the platform at 14:08, train 14:20-14:30,
+    // then 4 min. In at 14:34, not 14:22.
+    Test.assertEqual(NavLogic.secondsToEnd(at, 180, legs, 1), 29 * 60);
+    // Too late for it: the ride still takes its 10 min.
+    Test.assertEqual(NavLogic.secondsToEnd(at + 30 * 60, 60, legs, 1), 15 * 60);
+    // Over midnight
+    var late = [{ "m" => "bus", "mins" => 15, "dep" => "00:05", "arr" => "00:20" }] as Array<Dictionary>;
+    Test.assertEqual(NavLogic.secondsToEnd(23 * 3600 + 58 * 60, 120, late, 0), 22 * 60);
+    // Last part
+    Test.assertEqual(NavLogic.secondsToEnd(at, 95, legs, 3), 95);
+    return true;
+}
+
+(:test)
+function testOffVehicle(logger as Test.Logger) as Boolean {
+    var v = new OffVehicle();
+    // A bus at a red light 100 m short of the stop: never.
+    for (var i = 0; i < 40; i++) {
+        Test.assert(!v.onFix(100.0f, 0.0f, i * 1000));
+    }
+    // Rolling through close by: never.
+    for (var i = 0; i < 40; i++) {
+        Test.assert(!v.onFix(30.0f, 8.0f, 40000 + i * 1000));
+    }
+    // Standing at the stop: after 10 s, and one fast fix starts it again.
+    Test.assert(!v.onFix(30.0f, 1.0f, 100000));
+    Test.assert(!v.onFix(30.0f, 1.0f, 109000));
+    Test.assert(!v.onFix(30.0f, 6.0f, 110000));
+    Test.assert(!v.onFix(30.0f, 1.0f, 111000));
+    Test.assert(v.onFix(30.0f, 1.0f, 121000));
+    return true;
+}
+
+(:test)
+function testEnteredStation(logger as Test.Logger) as Boolean {
+    Test.assert(NavLogic.enteredStation(40.0f, true, true, false));
+    Test.assert(!NavLogic.enteredStation(40.0f, true, true, true));   // GPS still there
+    Test.assert(!NavLogic.enteredStation(200.0f, true, true, false)); // too far away
+    Test.assert(!NavLogic.enteredStation(40.0f, false, true, false)); // not a station
+    Test.assert(!NavLogic.enteredStation(40.0f, true, false, false)); // never had GPS here
     return true;
 }
 
@@ -214,8 +442,39 @@ function testStopsCountdown(logger as Test.Logger) as Boolean {
     // By GPS: stops at 800, 1600, 2500 m along the chain
     var along = [800.0f, 1600.0f, 2500.0f] as Array<Float>;
     Test.assertEqual(NavLogic.stopsLeftByAlong(along, 100.0f, 120.0f), 3);
-    Test.assertEqual(NavLogic.stopsLeftByAlong(along, 700.0f, 120.0f), 2);
+    // Still short of the first stop: it is not behind him yet, so "1 stop" too early never shows
+    Test.assertEqual(NavLogic.stopsLeftByAlong(along, 700.0f, 120.0f), 3);
+    Test.assertEqual(NavLogic.stopsLeftByAlong(along, 780.0f, 120.0f), 2);
+    Test.assertEqual(NavLogic.stopsLeftByAlong(along, 1500.0f, 120.0f), 2);
+    Test.assertEqual(NavLogic.stopsLeftByAlong(along, 1610.0f, 120.0f), 1);
     Test.assertEqual(NavLogic.stopsLeftByAlong(along, 2390.0f, 120.0f), 0);
+    return true;
+}
+
+// GPS lost in the tunnel: the clock carries on from the last GPS count.
+(:test)
+function testCarryStops(logger as Test.Logger) as Boolean {
+    Test.assertEqual(NavLogic.carryStops(3, 2, 5), 5);  // two stops late
+    Test.assertEqual(NavLogic.carryStops(1, 2, 5), 3);
+    Test.assertEqual(NavLogic.carryStops(6, 0, 4), 4);  // never back up
+    Test.assertEqual(NavLogic.carryStops(1, -2, 4), 0); // early
+    return true;
+}
+
+// Two turns close together are told together.
+(:test)
+function testThenTurn(logger as Test.Logger) as Boolean {
+    var steps = new NavSteps(new NavPath([[51.5d, -0.1d], [51.51d, -0.1d]] as Array<Array<Double>>), [[51.5d, -0.1d]] as Array<Array<Double>>);
+    steps.stepAlong = [0.0f, 200.0f, 230.0f, 600.0f] as Array<Float>;
+    steps.current = 1;
+    Test.assertEqual(NavLogic.thenTurn(steps, "turn", "l"), "left");
+    Test.assertEqual(NavLogic.thenTurn(steps, "turn", "sr"), "right");
+    Test.assertEqual(NavLogic.thenTurn(steps, "turn", "s"), "");
+    Test.assertEqual(NavLogic.thenTurn(steps, "arr", "l"), "");
+    steps.current = 2;
+    Test.assertEqual(NavLogic.thenTurn(steps, "turn", "l"), ""); // 370 m apart
+    steps.current = 3;
+    Test.assertEqual(NavLogic.thenTurn(steps, null, null), "");
     return true;
 }
 
@@ -408,5 +667,15 @@ function testDestBehind(logger as Test.Logger) as Boolean {
     Test.assertEqual(dh.onFix(140.0f, 170.0f, 300.0f, true), NavLogic.EV_SHOW);
     // Following the route round, the detour shrinks: hidden.
     Test.assertEqual(dh.onFix(100.0f, 170.0f, 150.0f, true), NavLogic.EV_CLEAR);
+    return true;
+}
+
+// An answer Bluetooth dropped must not stop rerouting for the rest of the walk.
+(:test)
+function testAnswerLost(logger as Test.Logger) as Boolean {
+    Test.assert(!NavLogic.answerLost(0, false));
+    Test.assert(!NavLogic.answerLost(NavLogic.REROUTE_ANSWER_MS, false)); // slow, still waited for
+    Test.assert(NavLogic.answerLost(NavLogic.ANSWER_LOST_MS, false));
+    Test.assert(NavLogic.answerLost(1000, true));                         // the phone was away meanwhile
     return true;
 }

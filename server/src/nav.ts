@@ -1,6 +1,7 @@
 import sharp from 'sharp';
 import { BYTE_BUDGETS } from './budget.js';
-import { douglasPeucker, haversineMeters, latLonToWorldPixel, round5, worldPixelToLatLon } from './geo.js';
+import { isRetryableStatus } from './errors.js';
+import { douglasPeucker, haversineMeters, latLonToWorldPixel, round5, STORED_WALK_PTS, worldPixelToLatLon } from './geo.js';
 import { routeOsrmPath } from './providers/osrm.js';
 import { formatHHMM } from './providers/tfl.js';
 import {
@@ -9,7 +10,7 @@ import {
   shouldDarkTransformBase,
 } from './tiles.js';
 import { encodeDeltaPoly, withArrival } from './turns.js';
-import type { BBox, Coord, PlanMode, StoredTrip, TripLeg, TripResponse, WalkTurn } from './types.js';
+import type { BBox, Coord, PlanMode, StoredLegGeo, StoredTrip, TripLeg, TripResponse, WalkTurn } from './types.js';
 
 // ---------------------------------------------------------------------------
 // Trip payload for Navigate: per-leg geometry (p) and stop coordinates (sp)
@@ -19,12 +20,18 @@ import type { BBox, Coord, PlanMode, StoredTrip, TripLeg, TripResponse, WalkTurn
 const MAX_WALK_PTS = 70;
 const MAX_TRANSIT_PTS = 24;
 
-export function legGeometryFor(stored: StoredTrip, legIndex: number): number[] {
+/** `np` = walking points this watch can take. Builds up to 0.4.1 don't send it and keep 70. */
+export function clampWalkPts(raw: string | undefined): number {
+  const n = Number.parseInt(raw ?? '', 10);
+  return Number.isFinite(n) ? Math.max(MAX_WALK_PTS, Math.min(STORED_WALK_PTS, n)) : MAX_WALK_PTS;
+}
+
+export function legGeometryFor(stored: StoredTrip, legIndex: number, walkPts = MAX_WALK_PTS): number[] {
   const lg = stored.legGeos[legIndex];
   if (!lg || lg.poly.length < 2) return [];
   const onFoot = lg.m === 'walk' || lg.m === 'cycle';
   const pts = onFoot
-    ? douglasPeucker(lg.poly, 5, MAX_WALK_PTS)
+    ? douglasPeucker(lg.poly, 5, walkPts)
     : douglasPeucker(lg.poly, 25, MAX_TRANSIT_PTS);
   return encodeDeltaPoly(pts);
 }
@@ -44,12 +51,16 @@ export function stopCoordsFor(stored: StoredTrip, legIndex: number): number[] {
 }
 
 /** Adds `p` and `sp` to each leg (before the trip byte budget is enforced). */
-export function withNavGeometry(trip: Omit<TripResponse, 'tiles'>, stored: StoredTrip): Omit<TripResponse, 'tiles'> {
+export function withNavGeometry(
+  trip: Omit<TripResponse, 'tiles'>,
+  stored: StoredTrip,
+  walkPts = MAX_WALK_PTS,
+): Omit<TripResponse, 'tiles'> {
   return {
     ...trip,
     legs: trip.legs.map((leg, i) => {
       const out: TripLeg = { ...leg };
-      const p = legGeometryFor(stored, i);
+      const p = legGeometryFor(stored, i, walkPts);
       if (p.length >= 4) out.p = p;
       const sp = stopCoordsFor(stored, i);
       if (sp.length >= 2) out.sp = sp;
@@ -91,58 +102,106 @@ function indexStopTree(sp: TflStopPointLite, wanted: Set<string>, parentCoord?: 
   }
 }
 
+/** How long a trip waits for stop coordinates; without them the watch counts stops by timetable. */
+const STOP_COORD_WAIT_MS = 2500;
+
+/** Stop id -> the running batch that covers it. Resolves true once TfL has given an answer. */
+const stopFetches = new Map<string, Promise<boolean>>();
+
+async function fetchStopChunk(chunk: string[], tflAppKey: string, fetchImpl: typeof fetch): Promise<boolean> {
+  const chunkSet = new Set(chunk);
+  const url = new URL(`https://api.tfl.gov.uk/StopPoint/${chunk.map(encodeURIComponent).join(',')}`);
+  if (tflAppKey) url.searchParams.set('app_key', tflAppKey);
+  try {
+    const res = await fetchImpl(url.toString(), { signal: AbortSignal.timeout(6000) });
+    if (!res.ok) return !isRetryableStatus(res.status);
+    const body = (await res.json()) as TflStopPointLite | TflStopPointLite[];
+    const list = Array.isArray(body) ? body : [body];
+    // Match by explicit id / naptanId / hub children first so omitted or deduplicated
+    // hub responses never shift coordinates onto the wrong stop.
+    for (const sp of list) {
+      indexStopTree(sp, chunkSet);
+    }
+    // Only fall back to positional matching when TfL returned an exact 1:1 count
+    // (e.g., when a station id was swapped for a hub without children in the payload).
+    if (list.length === chunk.length) {
+      list.forEach((sp, idx) => {
+        const reqId = chunk[idx];
+        if (reqId && !stopCoordCache.has(reqId) && typeof sp.lat === 'number' && typeof sp.lon === 'number') {
+          stopCoordCache.set(reqId, [round5(sp.lat), round5(sp.lon)]);
+        }
+      });
+    }
+    return true;
+  } catch {
+    // No coordinates: the watch falls back to the timetable for stop counting.
+    return false;
+  }
+}
+
+/** Starts the lookups that are missing (all batches at once) and returns the ones to wait for. */
+function requestStopCoords(ids: Iterable<string>, tflAppKey: string, fetchImpl: typeof fetch): Map<string, Promise<boolean>> {
+  const pending = new Map<string, Promise<boolean>>();
+  const fresh: string[] = [];
+  for (const id of new Set(ids)) {
+    if (!id || stopCoordCache.has(id)) continue;
+    const running = stopFetches.get(id);
+    if (running) pending.set(id, running);
+    else fresh.push(id);
+  }
+  for (let i = 0; i < fresh.length; i += 20) {
+    const chunk = fresh.slice(i, i + 20);
+    const job = fetchStopChunk(chunk, tflAppKey, fetchImpl).finally(() => {
+      for (const id of chunk) stopFetches.delete(id);
+    });
+    for (const id of chunk) {
+      stopFetches.set(id, job);
+      pending.set(id, job);
+    }
+  }
+  return pending;
+}
+
+/** Warms the cache while the walker is still choosing a route. Never throws. */
+export function prefetchStopCoords(legGeos: StoredLegGeo[], tflAppKey: string, fetchImpl: typeof fetch = fetch): void {
+  requestStopCoords(legGeos.flatMap((lg) => lg.stopIds ?? []), tflAppKey, fetchImpl);
+}
+
 /**
  * Looks up coordinates for every transit stop in the trip (TfL StopPoint batch,
  * cached in memory). Returns true when the stored trip changed and should be saved.
+ * A leg TfL didn't answer for stays open, so the next request tries again.
  */
 export async function resolveStopCoords(
   stored: StoredTrip,
   tflAppKey: string,
   fetchImpl: typeof fetch = fetch,
+  maxWaitMs = STOP_COORD_WAIT_MS,
 ): Promise<boolean> {
-  const wanted = new Set<string>();
-  for (const lg of stored.legGeos) {
-    if (!lg.stopIds || lg.stopCoords) continue;
-    for (const id of lg.stopIds) {
-      if (id && !stopCoordCache.has(id)) wanted.add(id);
-    }
-  }
+  const open = stored.legGeos.filter((lg) => lg.stopIds && !lg.stopCoords);
+  if (open.length === 0) return false;
 
-  const ids = [...wanted];
-  for (let i = 0; i < ids.length; i += 20) {
-    const chunk = ids.slice(i, i + 20);
-    const chunkSet = new Set(chunk);
-    const url = new URL(`https://api.tfl.gov.uk/StopPoint/${chunk.map(encodeURIComponent).join(',')}`);
-    if (tflAppKey) url.searchParams.set('app_key', tflAppKey);
-    try {
-      const res = await fetchImpl(url.toString(), { signal: AbortSignal.timeout(6000) });
-      if (!res.ok) continue;
-      const body = (await res.json()) as TflStopPointLite | TflStopPointLite[];
-      const list = Array.isArray(body) ? body : [body];
-      // Match by explicit id / naptanId / hub children first so omitted or deduplicated
-      // hub responses never shift coordinates onto the wrong stop.
-      for (const sp of list) {
-        indexStopTree(sp, chunkSet);
-      }
-      // Only fall back to positional matching when TfL returned an exact 1:1 count
-      // (e.g., when a station id was swapped for a hub without children in the payload).
-      if (list.length === chunk.length) {
-        list.forEach((sp, idx) => {
-          const reqId = chunk[idx];
-          if (reqId && !stopCoordCache.has(reqId) && typeof sp.lat === 'number' && typeof sp.lon === 'number') {
-            stopCoordCache.set(reqId, [round5(sp.lat), round5(sp.lon)]);
-          }
-        });
-      }
-    } catch {
-      // No coordinates: the watch falls back to the timetable for stop counting.
-    }
+  const answered = new Set<string>();
+  const pending = requestStopCoords(open.flatMap((lg) => lg.stopIds ?? []), tflAppKey, fetchImpl);
+  if (pending.size > 0) {
+    const all = Promise.all(
+      [...pending].map(async ([id, job]) => {
+        if (await job) answered.add(id);
+      }),
+    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cap = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, maxWaitMs);
+    });
+    await Promise.race([all, cap]);
+    clearTimeout(timer);
   }
 
   let changed = false;
-  for (const lg of stored.legGeos) {
-    if (!lg.stopIds || lg.stopCoords) continue;
-    lg.stopCoords = lg.stopIds.map((id) => stopCoordCache.get(id) ?? null);
+  for (const lg of open) {
+    const ids = lg.stopIds ?? [];
+    if (!ids.every((id) => !id || stopCoordCache.has(id) || answered.has(id))) continue;
+    lg.stopCoords = ids.map((id) => stopCoordCache.get(id) ?? null);
     changed = true;
   }
   return changed;
@@ -150,6 +209,7 @@ export async function resolveStopCoords(
 
 export function _clearStopCoordCache(): void {
   stopCoordCache.clear();
+  stopFetches.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -165,6 +225,15 @@ export interface RerouteResponse {
   p: number[];
 }
 
+/** A new route may be a quarter longer, and never more than this, to spare a turn round. */
+const ONWARD_EXTRA_M = 120;
+
+/** Whole degrees 0..359, or undefined when absent or not a number. */
+export function parseHeading(raw: string | undefined): number | undefined {
+  const v = Number.parseFloat(raw ?? '');
+  return Number.isFinite(v) ? ((Math.round(v) % 360) + 360) % 360 : undefined;
+}
+
 export async function computeReroute(
   from: Coord,
   to: Coord,
@@ -172,10 +241,19 @@ export async function computeReroute(
   toName: string,
   legIndex: number,
   fetchImpl: typeof fetch = fetch,
+  walkPts = MAX_WALK_PTS,
+  heading?: number,
 ): Promise<{ res: RerouteResponse; poly: Coord[] } | null> {
-  const path = await routeOsrmPath(from, to, mode === 'cycle' ? 'cycle' : 'walk', toName, fetchImpl);
+  const m = mode === 'cycle' ? 'cycle' : 'walk';
+  // The shortest way from a wrong turn is often straight back. One that carries on
+  // the way he is walking is better when it is hardly longer: ask for both.
+  const [best, onward] = await Promise.all([
+    routeOsrmPath(from, to, m, toName, fetchImpl),
+    heading === undefined ? null : routeOsrmPath(from, to, m, toName, fetchImpl, heading).catch(() => null),
+  ]);
+  const path = onward && (!best || onward.dist <= best.dist + Math.min(best.dist * 0.25, ONWARD_EXTRA_M)) ? onward : best;
   if (!path || path.raw.length < 2) return null;
-  const poly = douglasPeucker(path.raw, 5, MAX_WALK_PTS);
+  const poly = douglasPeucker(path.raw, 4, STORED_WALK_PTS);
   const turns = withArrival(path.turns, poly[poly.length - 1], toName);
   const mins = Math.max(1, Math.round(path.sec / 60));
   const res: RerouteResponse = {
@@ -184,7 +262,7 @@ export async function computeReroute(
     dist: path.dist,
     arr: formatHHMM(undefined, new Date(Date.now() + path.sec * 1000)),
     turns: turns.map(([lat, lon, text, d, typ, mod, st]) => [lat, lon, text.slice(0, 34), d, typ, mod, (st ?? '').slice(0, 24)]),
-    p: encodeDeltaPoly(poly),
+    p: encodeDeltaPoly(douglasPeucker(poly, 5, walkPts)),
   };
   return { res, poly };
 }

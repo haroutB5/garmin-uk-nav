@@ -201,6 +201,48 @@ export function collapseStraight(turns: WalkTurn[]): WalkTurn[] {
   return out;
 }
 
+/** Most turns kept per walking leg. A 5 km city walk has about 40 real decisions. */
+export const MAX_TURNS = 40;
+
+/** How much the walker loses if this turn is missing (higher = keep longer). */
+function turnWeight(t: WalkTurn): number {
+  const typ = t[4];
+  const mod = t[5];
+  if (typ === undefined) return 3; // 0.2.0-style turn without a type: assume it matters
+  if (typ === 'cont') return mod === 'sl' || mod === 'sr' ? 1 : 0;
+  if (mod === 's' || mod === '') return 1;
+  if (mod === 'sl' || mod === 'sr') return 2;
+  return 3;
+}
+
+/**
+ * Cut a turn list to `max`, always keeping the first and the last. The least
+ * useful instructions go first ("continue on ..."), then slight bends, and only
+ * then real turns. Among equals the FARTHEST from the start goes first: a
+ * walker who reroutes or reopens the trip gets those back, while a missing
+ * nearby turn sends them the wrong way.
+ */
+export function capTurns(turns: WalkTurn[], max: number = MAX_TURNS): WalkTurn[] {
+  if (turns.length <= max) return turns;
+  if (max <= 2) return [turns[0]!, turns[turns.length - 1]!].slice(0, Math.max(1, max));
+  const out = turns.map((t) => [...t] as WalkTurn);
+  while (out.length > max) {
+    let worst = -1;
+    let worstWeight = Infinity;
+    for (let i = 1; i < out.length - 1; i++) {
+      const w = turnWeight(out[i]!);
+      if (w <= worstWeight) {
+        worstWeight = w;
+        worst = i;
+      }
+    }
+    // The dropped step's length belongs to the step before it.
+    out[worst - 1]![3] += out[worst]![3];
+    out.splice(worst, 1);
+  }
+  return out;
+}
+
 /** Append an arrival turn at the leg's end point unless the last turn already is one. */
 export function withArrival(turns: WalkTurn[], end: Coord | undefined, toName: string): WalkTurn[] {
   if (!end) return turns;

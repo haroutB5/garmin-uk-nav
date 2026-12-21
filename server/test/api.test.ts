@@ -261,7 +261,7 @@ describe('Garmin UK Nav API & PWA', () => {
     expect(await health.json()).toEqual({
       ok: true,
       service: 'garmin-uk-nav',
-      version: '0.4.1',
+      version: '0.5.0',
       storage: 'sqlite',
     });
 

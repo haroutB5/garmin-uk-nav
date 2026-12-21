@@ -58,6 +58,8 @@ Returns up to 6 nearest UK/London transit stops with up to 3 live departures eac
 Modes `m`: `"tube"`, `"elizabeth"`, `"overground"`, `"dlr"`, `"bus"`, `"rail"`, `"tram"`, `"walk"`.
 
 ### `GET /api/plan?from=<lat,lon|query>&to=<lat,lon|query>&mode=transit|walk|cycle[&near=<lat,lon>]` (Budget: ≤ 4 KB)
+**When the journey planners do not answer (0.5.0)** `/api/plan`, `/api/queue`, `/api/nearby` and place lookups return `503 {"err":"upstream"}` instead of "no route" or "no stops".
+
 Plans a UK journey (TfL Unified API for London/TfL + Google Routes API v2 or OSRM fallback for UK-wide), caches the full trimmed trip server-side for 30 min, and returns up to 3 options.
 
 **Place lookup near the caller.** When one end is a `lat,lon` (the watch always sends its position as `from`), the text end is resolved near that point: a TfL station (StopPoint search, tube/rail/DLR/Overground/Elizabeth/tram) within 50 km wins, then an OpenStreetMap place within 50 km, then a TfL bus stop within 50 km. A nearby street or bus stop whose name only *contains* the query (e.g. "Leeds Road" for "Leeds") is used only if nothing UK-wide matches. Only if nothing is near does the lookup fall back to UK-wide OpenStreetMap. Postcodes always go to postcodes.io. When both ends are text, pass `near=<lat,lon>` to get the same bias. Example: from Oxford Circus, `to=Kings Cross` resolves to King's Cross & St Pancras International, not the Kings Cross hamlet in Buckinghamshire.
@@ -81,7 +83,11 @@ Plans a UK journey (TfL Unified API for London/TfL + Google Routes API v2 or OSR
 }
 ```
 
-### `GET /api/trip/:id?w=454&h=454&colors=64` (Budget: ≤ 8 KB)
+### `GET /api/trip/:id?w=454&h=454&colors=64[&np=160][&fresh=1]` (Budget: ≤ 8 KB)
+- `np` (0.5.0): walking points this watch can take per trip; without it (builds up to 0.4.1) the answer keeps 70.
+- `fresh=1` (0.5.0): a trip planned more than 8 minutes ago is planned again, and the answer has a new `id`. Without it the stored trip comes back as it was.
+- All turns are kept; when the answer is too big, stop names and shape points go first (0.5.0).
+
 Returns the full watch-ready compact itinerary, walking waypoints, simplified route polyline, and signed offline map tile descriptors.
 ```json
 {
@@ -189,13 +195,14 @@ Street geometry for the Navigate map (0.3.2). The watch downloads it once at Sta
 - **`more`**: 1 when the page hit 14 KB; the watch asks again with `have` updated. `miss`: cells that could not be built (street source down); the watch then falls back to the raster `/api/nav-tile`.
 - Source: OpenFreeMap vector tiles (OpenMapTiles `transportation` and `transportation_name` layers, z14), cached on disk 30 days (`${DATA_DIR}/vtiles`), built cells cached in `${DATA_DIR}/corridor`. Override with `CORRIDOR_TILEJSON_URL` or `CORRIDOR_TILE_URL_TEMPLATE`; `CORRIDOR_BUFFER_M` (150) and `CORRIDOR_EPS` (1.5) tune the size. Croydon → East Croydon (1.26 km of walking): 22 cells, 13.2 KB with 67 street names (10 KB without), about 10 KB per km.
 
-### `GET /api/reroute?from=<lat,lon>&trip=<id>&leg=<n>[&to=<lat,lon>&name=<s>&mode=walk|cycle]` (Budget: ≤ 3 KB)
+### `GET /api/reroute?from=<lat,lon>&trip=<id>&leg=<n>[&to=<lat,lon>&name=<s>&mode=walk|cycle][&hdg=<deg>][&np=160]` (Budget: ≤ 6 KB, ≤ 13 KB with `cor`)
 New foot route from the walker's position to the end of a **walking** leg (OSRM). Requires `X-Api-Key`.
 ```json
 { "leg": 2, "mins": 4, "dist": 310, "arr": "14:13", "turns": [[51.53, -0.12, "Head along Pentonville Rd", 120, "dep", "", "Pentonville Rd"], "…"], "p": [5153080, -12380, "…"] }
 ```
 - The stored trip is updated, so a later `/api/trip/:id` or nav tile shows the new route.
-- `have=<cells>` (0.3.2): the answer also carries `cor`, a `/api/nav-corridor` page (≤ 10 KB) of the new route's cells the watch doesn't hold yet, so the map is right as soon as the new route shows. With `more: 1` the watch fetches the rest from `/api/nav-corridor`.
+- `have=<cells>` (0.3.2): the answer also carries `cor`, a `/api/nav-corridor` page (what is left of the 13 KB) of the new route's cells the watch doesn't hold yet, so the map is right as soon as the new route shows. With `more: 1` the watch fetches the rest from `/api/nav-corridor`.
+- `hdg` (0.5.0): the way he is walking, 0–359, sent only while moving. The route that carries on that way is used when it is at most 25 % longer than the shortest one, and never more than 120 m longer.
 - `400` for missing input or a transit leg; `502` when no route is found.
 
 ### `GET /api/map-tile?tripId=<id>&tileId=<tileId>&w=454&h=454&colors=64&t=<hmac>` (Budget: ≤ 35 KB PNG)

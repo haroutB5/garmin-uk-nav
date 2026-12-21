@@ -1,6 +1,7 @@
 import { getLineColor } from '../colors.js';
+import { isRetryableStatus, UpstreamError } from '../errors.js';
 import { decodeGooglePolyline, douglasPeucker, round5 } from '../geo.js';
-import { collapseStraight, googleTurn, withArrival } from '../turns.js';
+import { capTurns, collapseStraight, googleTurn, withArrival } from '../turns.js';
 import type { Coord, PlanMode, StoredLegGeo, TransitMode, TripLeg, WalkTurn } from '../types.js';
 import { formatHHMM, type PlannedRouteCandidate } from './tfl.js';
 
@@ -43,6 +44,10 @@ interface GoogleRoutesResponse {
   }>;
 }
 
+type GoogleStep = NonNullable<
+  NonNullable<NonNullable<GoogleRoutesResponse['routes']>[number]['legs']>[number]['steps']
+>[number];
+
 function parseSeconds(dur: string | undefined): number {
   if (!dur) return 0;
   const m = dur.match(/^(\d+(?:\.\d+)?)s$/);
@@ -62,6 +67,23 @@ function mapGoogleVehicleType(vehicleType: string | undefined, lineName: string)
     return 'rail';
   }
   return 'rail';
+}
+
+function isoMs(iso: string | undefined): number | null {
+  const ms = iso ? new Date(iso).getTime() : NaN;
+  return Number.isNaN(ms) ? null : ms;
+}
+
+function tripStartMs(steps: GoogleStep[], nowMs: number): number {
+  let beforeSec = 0;
+  for (const st of steps) {
+    if (st.transitDetails) {
+      const dep = isoMs(st.transitDetails.stopDetails?.departureTime);
+      return dep === null ? nowMs : Math.max(nowMs, dep - beforeSec * 1000);
+    }
+    beforeSec += parseSeconds(st.staticDuration);
+  }
+  return nowMs;
 }
 
 export async function planGoogleRoutes(
@@ -98,6 +120,7 @@ export async function planGoogleRoutes(
     signal: AbortSignal.timeout(9000),
   });
 
+  if (isRetryableStatus(res.status)) throw new UpstreamError('Google Routes');
   if (!res.ok) return [];
   const data = (await res.json()) as GoogleRoutesResponse;
   const routes = (data.routes ?? []).slice(0, 3);
@@ -106,16 +129,15 @@ export async function planGoogleRoutes(
 
   for (const r of routes) {
     const totalSec = parseSeconds(r.duration);
-    const totalMins = Math.max(1, Math.round(totalSec / 60));
-    const etaDate = new Date(now.getTime() + totalSec * 1000);
-
     const legs: TripLeg[] = [];
     const legGeos: StoredLegGeo[] = [];
     const legSecs: number[] = [];
     let walkM = 0;
-    let cursorMs = now.getTime();
 
     const steps = r.legs?.flatMap((l) => l.steps ?? []) ?? [];
+    // With a timetable, leave in time for the first departure rather than right now.
+    const startMs = tripStartMs(steps, now.getTime());
+    let cursorMs = startMs;
     for (const st of steps) {
       const dist = Math.max(0, Math.round(st.distanceMeters ?? 0));
       const sec = parseSeconds(st.staticDuration);
@@ -130,15 +152,11 @@ export async function planGoogleRoutes(
         const c = getLineColor(ln, m, td.transitLine?.color);
         const legFrom = td.stopDetails?.departureStop?.name || fromLabel;
         const legTo = td.stopDetails?.arrivalStop?.name || toLabel;
-        const depDate = new Date(cursorMs);
-        const arrDate = new Date(cursorMs + sec * 1000);
         const depIso = td.stopDetails?.departureTime;
         const arrIso = td.stopDetails?.arrivalTime;
-        if (arrIso && !Number.isNaN(new Date(arrIso).getTime())) {
-          cursorMs = new Date(arrIso).getTime();
-        } else {
-          cursorMs += sec * 1000;
-        }
+        const depDate = new Date(isoMs(depIso) ?? cursorMs);
+        const arrDate = new Date(isoMs(arrIso) ?? depDate.getTime() + sec * 1000);
+        cursorMs = arrDate.getTime();
 
         legs.push({
           m,
@@ -233,23 +251,25 @@ export async function planGoogleRoutes(
           leg.to = legs[i + 1]!.from;
           lg.toName = leg.to;
         }
-        const collapsed = collapseStraight(leg.turns);
-        const trimmed =
-          collapsed.length > 14
-            ? [...collapsed.slice(0, 13), collapsed[collapsed.length - 1]!]
-            : collapsed;
-        leg.turns = withArrival(trimmed, lg.end, leg.to);
+        leg.turns = withArrival(capTurns(collapseStraight(leg.turns)), lg.end, leg.to);
       }
     }
 
     if (legs.length === 0) continue;
 
+    // The last step ends at the arrival; without a timetable Google's own total is exact.
+    const timed = legs.some((l) => l.m !== 'walk' && l.m !== 'cycle');
+    const endMs = timed && cursorMs > startMs ? cursorMs : startMs + totalSec * 1000;
+    const totalMins = Math.max(1, Math.round((endMs - startMs) / 60000));
+
     candidates.push({
       from: fromLabel,
       to: toLabel,
       mins: totalMins,
-      dep: formatHHMM(undefined, now),
-      eta: formatHHMM(undefined, etaDate),
+      dep: formatHHMM(undefined, new Date(startMs)),
+      eta: formatHHMM(undefined, new Date(endMs)),
+      depMs: startMs,
+      arrMs: endMs,
       walkM,
       disr: null,
       legs,

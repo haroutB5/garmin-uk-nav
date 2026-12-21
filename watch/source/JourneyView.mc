@@ -1,6 +1,5 @@
 import Toybox.Graphics;
 import Toybox.Lang;
-import Toybox.Position;
 import Toybox.WatchUi;
 
 class JourneyView extends WatchUi.View {
@@ -13,11 +12,19 @@ class JourneyView extends WatchUi.View {
     private var _legs as Array<Dictionary> = [] as Array<Dictionary>;
     private var _statusMsg as String = "";
     private var _mq as Marquee = new Marquee();
+    private var _visible as Boolean = false;
+    // Other routes one Back away
+    private var _more as Number;
+    // Streets for Navigate, downloaded while the plan is being read
+    private var _streets as CorridorLoader;
+    private var _nav as NavigateView? = null;
 
-    function initialize(tripData as Dictionary, gpsTracker as GpsTracker) {
+    function initialize(tripData as Dictionary, gpsTracker as GpsTracker, more as Number) {
         View.initialize();
         trip = tripData;
         gps = gpsTracker;
+        _more = more;
+        _streets = new CorridorLoader((tripData["id"] instanceof String) ? (tripData["id"] as String) : null);
         if (trip["legs"] instanceof Array) {
             _legs = trip["legs"] as Array<Dictionary>;
         }
@@ -25,13 +32,27 @@ class JourneyView extends WatchUi.View {
     }
 
     function onShow() as Void {
+        _visible = true;
         _mq.start();
+        // Back from Navigate: show the part of the trip it had reached.
+        var nav = _nav;
+        if (nav != null) {
+            _nav = null;
+            if (nav.legIndex < _legs.size()) {
+                legIndex = nav.legIndex;
+            }
+        }
+        _streets.open(legIndex, null);
+        // A fresh position while the plan is read: Start then finds GPS warm.
+        gps.refresh();
         syncWaypointForCurrentLeg();
         WatchUi.requestUpdate();
     }
 
     function onHide() as Void {
+        _visible = false;
         _mq.stop();
+        _streets.close();
     }
 
     function nextLeg() as Void {
@@ -60,7 +81,8 @@ class JourneyView extends WatchUi.View {
     }
 
     function startNavigate() as Void {
-        var nv = new NavigateView(trip, gps, legIndex);
+        var nv = new NavigateView(trip, gps, legIndex, _streets);
+        _nav = nv;
         WatchUi.pushView(nv, new NavigateDelegate(nv), WatchUi.SLIDE_LEFT);
     }
 
@@ -68,6 +90,9 @@ class JourneyView extends WatchUi.View {
         var menu = new WatchUi.Menu2({ :title => "Trip Actions" });
         var tid = trip["id"] as String?;
         var saved = (tid != null) && OfflineStore.hasTrip(tid);
+        if (_more > 0) {
+            menu.addItem(new WatchUi.MenuItem("Other routes", _more + " more to choose from", "others", {}));
+        }
         menu.addItem(new WatchUi.MenuItem(saved ? "Re-save Offline" : "Save for Offline", "Itinerary + map tiles", "save", {}));
         menu.addItem(new WatchUi.MenuItem("Start", "Turn-by-turn from this leg", "nav", {}));
         menu.addItem(new WatchUi.MenuItem("Overview", "Trip map pages", "map", {}));
@@ -85,12 +110,23 @@ class JourneyView extends WatchUi.View {
         }
         _statusMsg = "Refreshing...";
         WatchUi.requestUpdate();
-        ApiClient.fetchTrip(tid, method(:onRefreshResponse));
+        ApiClient.fetchTrip(tid, true, method(:onRefreshResponse));
     }
 
     function onRefreshResponse(code as Number, data as Dictionary or String or Null) as Void {
+        if (!_visible) {
+            return; // already navigating with the plan as it was
+        }
         if (code == 200 && data instanceof Dictionary) {
+            var oldId = trip["id"] as Object?;
             trip = data as Dictionary;
+            var id = trip["id"];
+            if (id instanceof String && !(id as String).equals(oldId)) {
+                // Planned again: another trip, so other streets.
+                _streets.close();
+                _streets = new CorridorLoader(id as String);
+                _streets.open(legIndex, null);
+            }
             if (trip["legs"] instanceof Array) {
                 _legs = trip["legs"] as Array<Dictionary>;
             }
@@ -152,9 +188,9 @@ class JourneyView extends WatchUi.View {
         var leg = _legs[legIndex] as Dictionary;
         var col = GeoMath.parseHexColor(leg["c"] as String?, 0x0098D4);
         var lineName = (leg["ln"] instanceof String) ? (leg["ln"] as String) : "Leg";
-        var mins = GeoMath.isNum(leg["mins"]) ? (leg["mins"] as Numeric).toNumber().toString() + "m" : "";
+        var mins = GeoMath.isNum(leg["mins"] as Object?) ? (leg["mins"] as Numeric).toNumber().toString() + "m" : "";
         var eta = (trip["eta"] instanceof String) ? (trip["eta"] as String) : "";
-        var isOffline = (trip["offline"] == true) || (gps.accuracy == Position.QUALITY_NOT_AVAILABLE);
+        var isOffline = (trip["offline"] == true) || !ApiClient.isPhoneConnected();
 
         // Top step counter & ETA: the longest wording that fits inside the circle
         // at this height (the bezel used to cut "Leg" to "eg").
@@ -175,9 +211,7 @@ class JourneyView extends WatchUi.View {
         dc.setColor(col, Graphics.COLOR_TRANSPARENT);
         dc.fillRoundedRectangle(pillX, pillY, pillW, pillH, pillH / 2);
 
-        // Dark text on bright yellow Circle line, white otherwise
-        var textCol = (col == 0xFFD300 || col == 0xF3A9BB) ? Graphics.COLOR_BLACK : Graphics.COLOR_WHITE;
-        dc.setColor(textCol, Graphics.COLOR_TRANSPARENT);
+        dc.setColor(GeoMath.textOn(col), Graphics.COLOR_TRANSPARENT);
         var badgeText = lineName;
         if (mins.length() > 0) {
             badgeText = badgeText + " · " + mins;
@@ -213,7 +247,7 @@ class JourneyView extends WatchUi.View {
         }
         if (plat.length() > 0) {
             detail1 = (detail1.length() > 0) ? (detail1 + " · " + plat) : plat;
-        } else if (GeoMath.isNum(leg["dist"])) {
+        } else if (GeoMath.isNum(leg["dist"] as Object?)) {
             var dStr = GeoMath.formatDist(leg["dist"] as Numeric);
             detail1 = (detail1.length() > 0) ? (detail1 + " · " + dStr) : dStr;
         }
@@ -244,10 +278,19 @@ class JourneyView extends WatchUi.View {
         } else if (dir.length() > 0) {
             detail2 = dir;
         }
-        dc.setColor(Graphics.COLOR_LT_GRAY, Graphics.COLOR_TRANSPARENT);
+        // What the "!" in the route list is about: he should know before he sets off.
+        var warn = trip["disr"];
+        var hasWarn = (warn instanceof String) && (warn as String).length() > 0;
+        if (hasWarn) {
+            detail2 = warn as String;
+        }
+        dc.setColor(hasWarn ? 0xF59E0B : Graphics.COLOR_LT_GRAY, Graphics.COLOR_TRANSPARENT);
         var xh = dc.getFontHeight(Graphics.FONT_XTINY);
         var lines2 = (y + 2 * xh - 4 <= startTop - 2) ? 2 : 1;
-        _mq.drawFit(dc, 5, y, [Graphics.FONT_XTINY] as Array<Graphics.FontType>, detail2, lines2);
+        // A two-line title leaves no room on the smallest screens: never under Start.
+        if (y + xh - 4 <= startTop || hasWarn) {
+            _mq.drawFit(dc, 5, y, [Graphics.FONT_XTINY] as Array<Graphics.FontType>, detail2, lines2);
+        }
 
         // Main action: Start (tap it or press Select)
         var sW = (w * 46) / 100;
@@ -259,14 +302,15 @@ class JourneyView extends WatchUi.View {
         dc.setColor(Graphics.COLOR_BLACK, Graphics.COLOR_TRANSPARENT);
         dc.drawText(w / 2, _startTop + sH / 2, Graphics.FONT_SMALL, "Start", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
 
-        // Bottom status / hint
         // Bottom status / hint: the longest wording that fits this low on the circle.
         var footers = _statusMsg.length() > 0
             ? [_statusMsg] as Array<String>
             : (isOffline
                 ? ["Offline · Menu: Overview", "Offline · Menu", "Offline"] as Array<String>
-                : ["Menu: Overview · Save", "Menu: Overview", "Menu"] as Array<String>);
-        dc.setColor(isOffline ? 0xF59E0B : 0x64748B, Graphics.COLOR_TRANSPARENT);
+                : ((_more > 0)
+                    ? [_more + (_more == 1 ? " other route: Back" : " other routes: Back"), "Back: " + _more + " more " + (_more == 1 ? "route" : "routes"), "Back: all routes", "Back: routes"] as Array<String>
+                    : ["Menu: Overview · Save", "Menu: Overview", "Menu"] as Array<String>));
+        dc.setColor(isOffline ? 0xF59E0B : ((_more > 0) ? 0x22D3EE : 0x94A3B8), Graphics.COLOR_TRANSPARENT);
         _mq.drawFirstFitting(dc, 6, (h * 84) / 100, Graphics.FONT_XTINY, footers);
     }
 }
@@ -324,6 +368,8 @@ class JourneyActionsDelegate extends WatchUi.Menu2InputDelegate {
         if (id.equals("save")) {
             var dl = new OfflineDownloaderView(_journey.trip);
             WatchUi.pushView(dl, new WatchUi.BehaviorDelegate(), WatchUi.SLIDE_UP);
+        } else if (id.equals("others")) {
+            WatchUi.popView(WatchUi.SLIDE_RIGHT); // the list opens underneath
         } else if (id.equals("nav")) {
             _journey.startNavigate();
         } else if (id.equals("map")) {

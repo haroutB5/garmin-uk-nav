@@ -27,14 +27,19 @@ module NavLogic {
 
     // Thresholds
     const PASS_M = 8.0f;          // a turn counts as passed this far beyond it
-    const OFF_ROUTE_M = 40.0f;    // further than this from the route...
-    const OFF_ROUTE_MS = 10000;   // ...for this long means off route
+    const OFF_ROUTE_M = 30.0f;    // further than this from the route (plus a margin for a poor fix)...
+    const OFF_ROUTE_MS = 8000;    // ...for this long, and not keeping pace with it: off route
+    const OFF_FAR_M = 30.0f;      // this much further still...
+    const OFF_FAR_MS = 4000;      // ...needs only this long
+    const OFF_PACE = 0.85f;       // this share of his way is progress along the route...
+    const OFF_DRIFT = 0.35f;      // ...and he gets no further from it than this share: GPS drift or a parallel path
     const ARRIVE_M = 18.0f;       // leg end reached
     const TILE_MOVE_M = 55.0f;    // new map tile after moving this far
     const TILE_TURN_DEG = 35.0f;  // ...or turning this much
     const TILE_MIN_MS = 8000;     // ...but at most every 8 s
-    const REROUTE_GAP_MS = 20000;  // at most one reroute per 20 s
-    const REROUTE_RETRY_MS = 15000; // no connection: retry this often (sooner when it comes back)
+    const REROUTE_GAP_MS = 15000;  // at most one reroute per 15 s
+    const ANSWER_LOST_MS = 30000;    // no answer at all by then: it is not coming
+    const REROUTE_ANSWER_MS = 12000; // no answer by then: guide back to the route meanwhile
     const EDGE_PX = 100;           // fetch more streets this close (z17 px ~75 m) to the corridor's edge
     const EDGE_GAP_MS = 20000;     // ...at most every 20 s
 
@@ -61,11 +66,28 @@ module NavLogic {
     const TA_EARLY_END_M = 30.0f;  // the early window ends after this far walked the right way
     const TA_PROGRESS_M = 6.0f;    // gaining this much along the route during a stretch cancels it (sharp turns)
     const TA_CLEAR_FIXES = 2;      // fixes heading along the route before the prompt clears
+    const MISS_M = 20.0f;          // this far past a turn he did not take (plus a margin for a poor fix; a wide road is less)...
+    const MISS_DEG = 120.0f;       // ...with the turn this far behind his course...
+    const MISS_FIXES = 3;          // ...for this many fixes in a row: he missed it
+    const TA_REROUTE_M = 50.0f;    // carries on this far despite the prompt: he means it, find a way from here
 
     // Results of TurnAround.onFix / DestHint.onFix
     const EV_NONE = 0;
     const EV_SHOW = 1;
     const EV_CLEAR = 2;
+
+    // --- Trains and buses ---
+    const STOP_NEAR_M = 120.0f;    // the stop to get off at counts as reached this close ahead
+    const PASS_STOP_M = 30.0f;     // ...the ones before it here
+    const THEN_M = 40.0f;          // two turns closer than this are told together
+    const GET_READY_M = 1500.0f;   // no stop list: warn this far before the last stop
+    const OFF_VEHICLE_MPS = 2.5f;  // slower than this: could be on foot
+    const NEXT_LEG_M = 60.0f;      // this close to where the next part starts...
+    const NEXT_LEG_MS = 10000;     // ...on foot for this long: he is off the train
+    const MISSED_M = 350.0f;       // carried this far past the stop...
+    const MISSED_MPS = 4.0f;       // ...and still riding
+    const MISSED_FIXES = 4;
+    const STATION_M = 80.0f;       // GPS lost this close to the station: he is probably inside
 
     // --- Destination close behind (0.3.5, information only) ---
     // The map may have no path that way (an OSM gap), so this never changes the
@@ -231,16 +253,51 @@ module NavLogic {
     }
 
     // Stops still to ride from GPS: `stopAlong` holds the along-chain distance of
-    // each stop (first stop is the one after boarding). A stop within `nearM`
-    // ahead counts as reached.
+    // each stop (first stop is the one after boarding). The last stop counts as
+    // reached `nearM` ahead, time to get up; the others only once the train is there
+    // ("next stop" said on the way to the stop before would send him off too early).
     function stopsLeftByAlong(stopAlong as Array<Float>, along as Float, nearM as Float) as Number {
         var left = 0;
         for (var i = 0; i < stopAlong.size(); i++) {
-            if (stopAlong[i] > along + nearM) {
+            if (stopAlong[i] > along + ((i == stopAlong.size() - 1) ? nearM : PASS_STOP_M)) {
                 left++;
             }
         }
         return left;
+    }
+
+    // "Aldwych / Drury Lane" -> "Aldwych"
+    function beforeSlash(name as String) as String {
+        var at = name.find(" / ");
+        return (at != null && at > 0) ? name.substring(0, at) as String : name;
+    }
+
+    // Where the stops are when nobody knows: spread evenly, the last one (the only
+    // one that is certain) at the end of the line.
+    function evenStops(total as Float, n as Number) as Array<Float> {
+        var out = [] as Array<Float>;
+        for (var i = 1; i <= n; i++) {
+            out.add(total * i / n);
+        }
+        return out;
+    }
+
+    // Stops left by the clock after GPS went: its error against the last GPS count
+    // (`calib`) still holds, and it never goes back up.
+    function carryStops(byClock as Number, calib as Number, lastGps as Number) as Number {
+        var v = byClock + calib;
+        if (v < 0) { v = 0; }
+        return (v > lastGps) ? lastGps : v;
+    }
+
+    // "left" / "right" when the turn after the current one comes right behind it.
+    function thenTurn(steps as NavSteps, typ as String?, mod as String?) as String {
+        var i = steps.current;
+        if (i + 1 >= steps.count() || steps.stepAlong[i + 1] - steps.stepAlong[i] > THEN_M || "arr".equals(typ) || mod == null) {
+            return "";
+        }
+        var a = angleForMod(mod);
+        return (a == 0 || a == 180) ? "" : ((a < 0) ? "left" : "right");
     }
 
     // Should we ask for a new following-map tile?
@@ -309,22 +366,56 @@ module NavLogic {
         return 0;
     }
 
-    // Off-route timer: returns the new "off since" timestamp (-1 when on route).
-    // The caller treats (now - offSince) >= OFF_ROUTE_MS as off route.
-    function offRouteSince(perpM as Float, accuracyM as Float, offSince as Number, nowMs as Number) as Number {
-        // Allow for a poor fix: a 30 m-accuracy fix needs a bigger margin.
-        var limit = OFF_ROUTE_M;
-        if (accuracyM > 20.0f) {
-            limit = OFF_ROUTE_M + (accuracyM - 20.0f);
-        }
-        if (perpM <= limit) {
-            return -1;
-        }
-        return (offSince < 0) ? nowMs : offSince;
+    // How far from the route still counts as on it, for a fix of this accuracy
+    // (GpsTracker.accuracyMeters: good 6, usable 15, poor 40).
+    function offRouteLimit(accuracyM as Float) as Float {
+        return (accuracyM > 6.0f) ? OFF_ROUTE_M + accuracyM - 6.0f : OFF_ROUTE_M;
     }
 
-    function isOffRoute(offSince as Number, nowMs as Number) as Boolean {
-        return offSince >= 0 && (nowMs - offSince) >= OFF_ROUTE_MS;
+    // Bluetooth can drop an answer without telling the app. Give up on a request sent
+    // `ageMs` ago after a while, or at once when the phone has just come back:
+    // waiting for ever would mean never asking again on this walk.
+    function answerLost(ageMs as Number, phoneBack as Boolean) as Boolean {
+        return phoneBack || ageMs >= ANSWER_LOST_MS;
+    }
+
+    // How long to wait before asking for a new route again, after `fails` failures
+    // in a row (0: the last one worked).
+    function rerouteWaitMs(fails as Number) as Number {
+        if (fails <= 0) { return REROUTE_GAP_MS; }
+        if (fails == 1) { return 10000; }
+        if (fails == 2) { return 20000; }
+        return 45000;
+    }
+
+    // Seconds from now to the end of the trip: `leftSec` on the part he is on, then
+    // each later part. A train or bus he will be in time for leaves when it leaves,
+    // so waiting on the platform counts too.
+    function secondsToEnd(nowSec as Number, leftSec as Number, legs as Array<Dictionary>, from as Number) as Number {
+        var t = nowSec + leftSec;
+        for (var i = from; i < legs.size(); i++) {
+            var l = legs[i];
+            var ride = GeoMath.isNum(l["mins"] as Object?) ? (l["mins"] as Numeric).toNumber() * 60 : 0;
+            var m = l["m"] as Object?;
+            var walk = "walk".equals(m) || "cycle".equals(m);
+            if (!walk && l["dep"] instanceof String && l["arr"] instanceof String) {
+                var dep = parseHHMM(l["dep"] as String);
+                var arr = parseHHMM(l["arr"] as String);
+                if (dep >= 0 && arr >= 0) {
+                    var wait = minutesBetween((t / 60) % 1440, dep) * 60 - t % 60;
+                    var span = minutesBetween(dep, arr) * 60;
+                    if (span > 0) { ride = span; }
+                    if (wait > 0) { t += wait; }
+                }
+            }
+            t += ride;
+        }
+        return t - nowSec;
+    }
+
+    // The walk ends at a station and GPS went quiet close to it.
+    function enteredStation(leftM as Float, nextIsTransit as Boolean, hadFix as Boolean, fix as Boolean) as Boolean {
+        return nextIsTransit && hadFix && !fix && leftM <= STATION_M;
     }
 
     // The destination is close in a straight line, behind him, and the route
@@ -336,6 +427,88 @@ module NavLogic {
     // Absolute angle (0..180) between a course and a bearing.
     function offDeg(courseDeg as Float, bearingDeg as Float) as Float {
         return absF(headingDelta(courseDeg, bearingDeg));
+    }
+}
+
+// Off route or not, one GPS fix at a time. A wrong turn takes him away from the
+// route; GPS drift between tall buildings moves the dot sideways while he still
+// makes his way along it. So a distance that a drifting fix can reach only
+// counts when he is not keeping pace with the route, and only a distance well
+// beyond that counts by itself.
+class OffRoute {
+    var off as Boolean = false;
+    private var _since as Number = -1;
+    private var _farSince as Number = -1;
+    private var _x0 as Float = 0.0f;
+    private var _y0 as Float = 0.0f;
+    private var _along0 as Float = 0.0f;
+    private var _perp0 as Float = 0.0f;
+
+    function initialize() {
+    }
+
+    function reset() as Void {
+        off = false;
+        _since = -1;
+        _farSince = -1;
+    }
+
+    // Not on the route right now (the dwell may still be running).
+    function straying() as Boolean {
+        return _since >= 0;
+    }
+
+    function onFix(x as Float, y as Float, along as Float, perp as Float, accuracyM as Float, now as Number) as Boolean {
+        var limit = NavLogic.offRouteLimit(accuracyM);
+        if (perp <= limit) {
+            reset();
+            return false;
+        }
+        if (_since < 0) {
+            _since = now;
+            _x0 = x;
+            _y0 = y;
+            _along0 = along;
+            _perp0 = perp;
+        }
+        if (perp > limit + NavLogic.OFF_FAR_M) {
+            if (_farSince < 0) { _farSince = now; }
+        } else {
+            _farSince = -1;
+        }
+        if (_farSince >= 0 && now - _farSince >= NavLogic.OFF_FAR_MS) {
+            off = true;
+        } else if (now - _since >= NavLogic.OFF_ROUTE_MS) {
+            var net = NavPath.dist(_x0, _y0, x, y);
+            var pace = net >= 5.0f && (along - _along0) >= NavLogic.OFF_PACE * net && (perp - _perp0) <= NavLogic.OFF_DRIFT * net;
+            // Standing still 30 m away says nothing either: wait for a move.
+            if (!pace && net >= 5.0f) {
+                off = true;
+            }
+        }
+        return off;
+    }
+}
+
+// Is he off the train? GPS near the start of the next part, at walking speed, for
+// a while. One quick fix (a bus at a red light short of the stop) is not enough.
+class OffVehicle {
+    private var _since as Number = -1;
+
+    function initialize() {
+    }
+
+    function reset() as Void {
+        _since = -1;
+    }
+
+    function onFix(distM as Float, speed as Float, now as Number) as Boolean {
+        if (distM > NavLogic.NEXT_LEG_M || speed > NavLogic.OFF_VEHICLE_MPS) {
+            _since = -1;
+            return false;
+        }
+        if (_since < 0) { _since = now; }
+        return now - _since >= NavLogic.NEXT_LEG_MS;
     }
 }
 
@@ -600,6 +773,8 @@ class TurnAround {
     private var _m as Float = 0.0f;      // distance covered over them
     private var _along0 as Float = 0.0f; // along-route distance when the stretch began
     private var _ok as Number = 0;       // right-way fixes in a row while active
+    private var _miss as Number = 0;     // fixes in a row past a turn he did not take
+    private var _awayM as Float = 0.0f;  // walked the wrong way since the prompt
     private var _goodM as Float = 0.0f;  // distance walked the right way (ends the early window)
     private var _hasLast as Boolean = false;
     private var _lx as Float = 0.0f;
@@ -611,11 +786,48 @@ class TurnAround {
     function reset(isEarly as Boolean) as Void {
         active = false;
         early = isEarly;
+        _miss = 0;
         _n = 0;
         _m = 0.0f;
         _ok = 0;
         _goodM = 0.0f;
+        _awayM = 0.0f;
         _hasLast = false;
+    }
+
+    // He has carried on well past the prompt.
+    function wantsReroute() as Boolean {
+        return active && _awayM >= NavLogic.TA_REROUTE_M;
+    }
+
+    // A new route was asked for: he gets another TA_REROUTE_M before the next one.
+    function rerouteAsked() as Void {
+        _awayM = 0.0f;
+    }
+
+    // He walked straight past the turn: say so at once. The rule above needs far
+    // longer there, because the street he should have taken is beside him, not behind.
+    // turnM: distance to the turn; turnOffDeg: angle between his course and the turn;
+    // atTurn: the nearest point of the route is still the turn itself.
+    function onTurn(turnM as Float, turnOffDeg as Float, atTurn as Boolean, moving as Boolean, accuracyM as Float) as Number {
+        if (active || !moving) {
+            return NavLogic.EV_NONE;
+        }
+        var margin = (accuracyM > 6.0f) ? accuracyM - 6.0f : 0.0f;
+        if (!atTurn || turnM < NavLogic.MISS_M + margin || turnOffDeg < NavLogic.MISS_DEG) {
+            _miss = 0;
+            return NavLogic.EV_NONE;
+        }
+        _miss++;
+        if (_miss < NavLogic.MISS_FIXES) {
+            return NavLogic.EV_NONE;
+        }
+        _miss = 0;
+        _ok = 0;
+        _awayM = 0.0f;
+        early = false;
+        active = true;
+        return NavLogic.EV_SHOW;
     }
 
     // x, y: position (local metres); along: along-route distance; offDeg: absolute
@@ -642,6 +854,7 @@ class TurnAround {
                 }
             } else {
                 _ok = 0;
+                _awayM += step;
             }
             return NavLogic.EV_NONE;
         }
@@ -663,6 +876,7 @@ class TurnAround {
             var needM = early ? NavLogic.TA_EARLY_DIST_M : NavLogic.TA_DIST_M;
             if (_n >= needN && _m >= needM) {
                 active = true;
+                _awayM = 0.0f;
                 early = false;
                 _ok = 0;
                 return NavLogic.EV_SHOW;
