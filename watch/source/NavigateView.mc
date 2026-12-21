@@ -21,6 +21,8 @@ class NavigateView extends WatchUi.View {
     const C_WARN = 0xF59E0B;
     const C_OK = 0x22C55E;
     const C_DIM = 0x94A3B8;
+    const C_TURN = 0xE2E8F0;
+    private var _shorter as Array<String> = [] as Array<String>; // shorter wordings of the turn note
 
     const NAV_Z = 17;
     const WALK_MPS = 1.3f;
@@ -867,6 +869,15 @@ class NavigateView extends WatchUi.View {
         var aim = path.aimFrom(xy[0], xy[1], _along, NavLogic.TA_LOOKAHEAD_M);
         var decidable = aim[1] >= NavLogic.TA_MIN_AIM_M && (path.total - _along) > NavLogic.TA_END_M;
         var ev = _ta.onFix(xy[0], xy[1], _along, NavLogic.offDeg(courseDeg, aim[0]), moving, decidable);
+        var steps = _steps;
+        if (ev == NavLogic.EV_NONE && steps != null && !isArriveTurn(steps.current)) {
+            var turnM = turnDistance(steps.current);
+            if (turnM >= 0.0f) {
+                var t = _turns[steps.current] as Array;
+                var tb = NavLogic.bearingDeg(_gps.lat, _gps.lon, (t[0] as Numeric).toDouble(), (t[1] as Numeric).toDouble());
+                ev = _ta.onTurn(turnM, NavLogic.offDeg(courseDeg, tb), steps.distanceToCurrent(_along) < 5.0f, moving, _gps.accuracyMeters());
+            }
+        }
         if (ev == NavLogic.EV_SHOW) {
             _showPreview = false;
             alert(3);
@@ -2292,11 +2303,15 @@ class NavigateView extends WatchUi.View {
             var onto = labelStreet(cur);
             var txt = (onto != null && onto.length() > 0) ? "Onto " + onto : "";
             var then = NavLogic.thenTurn(steps, turnField(cur + 1, 4), turnField(cur + 1, 5));
+            _shorter = [] as Array<String>;
             if (then.length() > 0) {
+                if (txt.length() > 0) {
+                    _shorter = [onto + ", then " + then, txt] as Array<String>;
+                }
                 txt = (txt.length() > 0) ? txt + ", then " + then : "Then " + then;
             }
             if (txt.length() > 0) {
-                return [txt, 0xE2E8F0];
+                return [txt, C_TURN];
             }
         }
         var note = mapNote();
@@ -2329,6 +2344,9 @@ class NavigateView extends WatchUi.View {
         var fix = _gps.hasGoodFix(System.getTimer());
         if (backMode()) {
             return (fix ? "" : "~") + NavLogic.formatTurnDist(_backDist);
+        }
+        if (fix && _distToTurn >= 0.0f && _distToTurn < 4.0f) {
+            return "Now";
         }
         if (_distToTurn >= 0.0f) {
             return (fix ? "" : "~") + NavLogic.formatTurnDist(_distToTurn);
@@ -2418,7 +2436,14 @@ class NavigateView extends WatchUi.View {
             if (note.size() > 2) {
                 drawBehindPill(dc, note[0] as String, note[2] as String);
             } else {
-                drawPill(dc, 8, _w / 2, _noteCy, note[0] as String, note[1] as Number, C_BANNER);
+                // Scrolling text can't be read while walking: the longest wording that fits.
+                var words = note[0] as String;
+                if (note[1] == C_TURN) {
+                    for (var i = 0; i < _shorter.size() && !pillFits(dc, words); i++) {
+                        words = _shorter[i];
+                    }
+                }
+                drawPill(dc, 8, _w / 2, _noteCy, words, note[1] as Number, C_BANNER);
             }
         }
     }
@@ -2784,6 +2809,12 @@ class NavigateView extends WatchUi.View {
         _mq.drawCentered(dc, 9, (_h * 64) / 100, Graphics.FONT_SMALL, to);
         dc.setColor(C_DIM, Graphics.COLOR_TRANSPARENT);
         dc.drawText(cx, (_h * 76) / 100, Graphics.FONT_TINY, "at " + _arrivedAt + (_touch ? " · Tap to exit" : " · Start to exit"), Graphics.TEXT_JUSTIFY_CENTER);
+    }
+
+    private function pillFits(dc as Graphics.Dc, text as String) as Boolean {
+        var ph = dc.getFontHeight(Graphics.FONT_XTINY) + 8;
+        var chord = _mq.chordBounds(dc, _noteCy - ph / 2, ph);
+        return dc.getTextWidthInPixels(text, Graphics.FONT_XTINY) + 24 <= chord[1] - chord[0];
     }
 
     private function drawPill(dc as Graphics.Dc, slot as Number, cx as Number, cy as Number, text as String, fg as Number, bg as Number) as Void {

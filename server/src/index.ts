@@ -4,6 +4,10 @@ import { pruneMapCaches } from './fsutil.js';
 
 const { app, config, store } = createApp();
 
+if (!config.watchApiToken) {
+  console.warn('[garmin-uk-nav] WATCH_API_TOKEN is not set: anyone who can reach this server can use it and read the saved places.');
+}
+
 if (!process.env.VERCEL) {
   // Prune expired trips periodically in long-running self-hosted Docker/Node mode
   const pruneInterval = setInterval(() => {

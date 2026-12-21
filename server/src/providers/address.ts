@@ -20,7 +20,7 @@ export interface WebSuggestion extends Suggestion {
   full?: string;
 }
 
-const UA = 'garmin-uk-nav/0.4.1 (https://github.com/haroutB5/garmin-uk-nav)';
+const UA = 'garmin-uk-nav/0.5.0 (https://github.com/haroutB5/garmin-uk-nav)';
 const FULL_POSTCODE_RE = /^([A-Z]{1,2}\d[A-Z\d]?)\s*(\d[A-Z]{2})$/i;
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const CACHE_MAX = 200;

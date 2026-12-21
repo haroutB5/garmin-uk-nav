@@ -324,6 +324,30 @@ describe('a trip sent from the phone and opened later', () => {
   });
 });
 
+describe('the end of the trip', () => {
+  it('is called what the user calls it, not the nearest postal address', async () => {
+    const walk = (from: string, to: string) => ({
+      duration: 7, distance: 600, mode: { id: 'walking' }, instruction: { summary: `Walk to ${to}`, steps: [] },
+      departurePoint: { commonName: from, lat: 51.5117, lon: -0.124 },
+      arrivalPoint: { commonName: to, lat: 51.511, lon: -0.1175 },
+      path: { lineString: '[[51.5117,-0.124],[51.511,-0.1175]]' },
+    });
+    const { app } = await setup(async (input) =>
+      urlOf(input).includes('/JourneyResults/')
+        ? Response.json({ journeys: [{ startDateTime: '2026-11-30T14:00:00', arrivalDateTime: '2026-11-30T14:07:00', duration: 14, legs: [walk('5 KING STREET', 'Covent Garden Underground Station'), walk('Covent Garden Underground Station', '152-172 STRAND')] }] })
+        : new Response('', { status: 404 }));
+    const open = async (q: string) => {
+      const plan = await json(await app.request(`/api/plan?from=51.5117,-0.124&to=51.511,-0.1175&${q}`));
+      return (await json(await app.request(`/api/trip/${plan.opts[0].id}`))).legs;
+    };
+    const named = await open('toName=Somerset%20House');
+    expect(named[0].dir).toBe('Walk to Covent Garden');
+    expect([named[0].to, named[1].to, named[1].dir]).toEqual(['Covent Garden', 'Somerset House', 'Walk to Somerset House']);
+    // Coordinates alone are worse than an address.
+    expect((await open('mode=walk'))[1].to).toBe('152-172 STRAND');
+  });
+});
+
 describe('place search', () => {
   /** One shop at the centre of every tile, plus whatever stations and towns the test needs. */
   function placesFetch(shop: string, stations: string[], towns: Array<{ name: string; lat: string; lon: string }>): typeof fetch {

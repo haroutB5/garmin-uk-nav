@@ -299,7 +299,7 @@ class JourneyView extends WatchUi.View {
             : (isOffline
                 ? ["Offline · Menu: Overview", "Offline · Menu", "Offline"] as Array<String>
                 : ((_more > 0)
-                    ? [_more + (_more == 1 ? " other route: Back" : " other routes: Back"), "Back: " + _more + " more", "+" + _more] as Array<String>
+                    ? [_more + (_more == 1 ? " other route: Back" : " other routes: Back"), "Back: " + _more + " more " + (_more == 1 ? "route" : "routes"), "Back: all routes", "Back: routes"] as Array<String>
                     : ["Menu: Overview · Save", "Menu: Overview", "Menu"] as Array<String>));
         dc.setColor(isOffline ? 0xF59E0B : ((_more > 0) ? 0x22D3EE : 0x94A3B8), Graphics.COLOR_TRANSPARENT);
         _mq.drawFirstFitting(dc, 6, (h * 84) / 100, Graphics.FONT_XTINY, footers);

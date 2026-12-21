@@ -65,6 +65,9 @@ module NavLogic {
     const TA_EARLY_END_M = 30.0f;  // the early window ends after this far walked the right way
     const TA_PROGRESS_M = 6.0f;    // gaining this much along the route during a stretch cancels it (sharp turns)
     const TA_CLEAR_FIXES = 2;      // fixes heading along the route before the prompt clears
+    const MISS_M = 20.0f;          // this far past a turn he did not take (plus a margin for a poor fix; a wide road is less)...
+    const MISS_DEG = 120.0f;       // ...with the turn this far behind his course...
+    const MISS_FIXES = 3;          // ...for this many fixes in a row: he missed it
     const TA_REROUTE_M = 50.0f;    // carries on this far despite the prompt: he means it, find a way from here
 
     // Results of TurnAround.onFix / DestHint.onFix
@@ -745,6 +748,7 @@ class TurnAround {
     private var _m as Float = 0.0f;      // distance covered over them
     private var _along0 as Float = 0.0f; // along-route distance when the stretch began
     private var _ok as Number = 0;       // right-way fixes in a row while active
+    private var _miss as Number = 0;     // fixes in a row past a turn he did not take
     private var _awayM as Float = 0.0f;  // walked the wrong way since the prompt
     private var _goodM as Float = 0.0f;  // distance walked the right way (ends the early window)
     private var _hasLast as Boolean = false;
@@ -757,6 +761,7 @@ class TurnAround {
     function reset(isEarly as Boolean) as Void {
         active = false;
         early = isEarly;
+        _miss = 0;
         _n = 0;
         _m = 0.0f;
         _ok = 0;
@@ -773,6 +778,31 @@ class TurnAround {
     // A new route was asked for: he gets another TA_REROUTE_M before the next one.
     function rerouteAsked() as Void {
         _awayM = 0.0f;
+    }
+
+    // He walked straight past the turn: say so at once. The rule above needs far
+    // longer there, because the street he should have taken is beside him, not behind.
+    // turnM: distance to the turn; turnOffDeg: angle between his course and the turn;
+    // atTurn: the nearest point of the route is still the turn itself.
+    function onTurn(turnM as Float, turnOffDeg as Float, atTurn as Boolean, moving as Boolean, accuracyM as Float) as Number {
+        if (active || !moving) {
+            return NavLogic.EV_NONE;
+        }
+        var margin = (accuracyM > 6.0f) ? accuracyM - 6.0f : 0.0f;
+        if (!atTurn || turnM < NavLogic.MISS_M + margin || turnOffDeg < NavLogic.MISS_DEG) {
+            _miss = 0;
+            return NavLogic.EV_NONE;
+        }
+        _miss++;
+        if (_miss < NavLogic.MISS_FIXES) {
+            return NavLogic.EV_NONE;
+        }
+        _miss = 0;
+        _ok = 0;
+        _awayM = 0.0f;
+        early = false;
+        active = true;
+        return NavLogic.EV_SHOW;
     }
 
     // x, y: position (local metres); along: along-route distance; offDeg: absolute

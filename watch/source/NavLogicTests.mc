@@ -294,6 +294,35 @@ function testRerouteWait(logger as Test.Logger) as Boolean {
 }
 
 (:test)
+function testMissedTurn(logger as Test.Logger) as Boolean {
+    // Walks north past a turn at y = 0, one fix every 1.3 m.
+    var ta = new TurnAround();
+    var at = -1.0f;
+    for (var y = -20.0f; y < 60.0f && at < 0.0f; y += 1.3f) {
+        var off = (y > 0.0f) ? 180.0f : 0.0f;
+        if (ta.onTurn(NavLogic.absF(y), off, true, true, 6.0f) == NavLogic.EV_SHOW) {
+            at = y;
+        }
+    }
+    logger.debug("told " + at + " m past the turn");
+    Test.assert(ta.active && at >= 20.0f && at <= 25.0f);
+    // Across a wide road first, then into the street: nothing.
+    ta = new TurnAround();
+    for (var y = 0.0f; y < 18.0f; y += 1.3f) {
+        Test.assertEqual(ta.onTurn(y, 180.0f, true, true, 6.0f), NavLogic.EV_NONE);
+    }
+    Test.assertEqual(ta.onTurn(25.0f, 90.0f, true, true, 6.0f), NavLogic.EV_NONE);
+    // A weak fix needs more; standing still or a route point that moves on never counts.
+    for (var i = 0; i < 6; i++) {
+        Test.assertEqual(ta.onTurn(28.0f, 180.0f, true, true, 15.0f), NavLogic.EV_NONE);
+        Test.assertEqual(ta.onTurn(40.0f, 180.0f, true, false, 6.0f), NavLogic.EV_NONE);
+        Test.assertEqual(ta.onTurn(40.0f, 180.0f, false, true, 6.0f), NavLogic.EV_NONE);
+    }
+    Test.assert(!ta.active);
+    return true;
+}
+
+(:test)
 function testTurnAroundWantsReroute(logger as Test.Logger) as Boolean {
     var p = NavTestUtil.path();
     var ta = new TurnAround();

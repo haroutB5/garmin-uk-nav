@@ -2,7 +2,7 @@ import { haversineMeters, round5 } from '../geo.js';
 import { readMvtLayer } from '../mvt.js';
 import type { Coord } from '../types.js';
 
-const UA = 'garmin-uk-nav/0.4.1 (https://github.com/haroutB5/garmin-uk-nav)';
+const UA = 'garmin-uk-nav/0.5.0 (https://github.com/haroutB5/garmin-uk-nav)';
 const CACHE_TTL_MS = 15 * 60 * 1000;
 const TILE_CACHE_MAX = 90;
 

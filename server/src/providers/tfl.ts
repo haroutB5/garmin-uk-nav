@@ -1,6 +1,6 @@
 import { getLineColor, mapTflMode } from '../colors.js';
 import { isRetryableStatus, UpstreamError } from '../errors.js';
-import { douglasPeucker, round5, STORED_WALK_PTS } from '../geo.js';
+import { douglasPeucker, parseLatLon, round5, STORED_WALK_PTS } from '../geo.js';
 import { capTurns, collapseStraight, makeTurn, tflMod, withArrival } from '../turns.js';
 import type {
   Coord,
@@ -319,7 +319,7 @@ function parseTflJourneys(
     const legs: TripLeg[] = [];
     const legGeos: StoredLegGeo[] = [];
 
-    for (const rl of rawLegs) {
+    for (const [i, rl] of rawLegs.entries()) {
       const m = mapTflMode(rl.mode?.id);
       const routeOpt = rl.routeOptions?.[0];
       const ln =
@@ -340,7 +340,10 @@ function parseTflJourneys(
       }
 
       const legFrom = cleanStopName(rl.departurePoint?.commonName) || fromLabel;
-      const legTo = cleanStopName(rl.arrivalPoint?.commonName) || toLabel;
+      // TfL calls the end of the last walk by the nearest postal address ("152-172 STRAND"),
+      // which means nothing to someone who asked for "Somerset House".
+      const namedEnd = i === rawLegs.length - 1 && (m === 'walk' || m === 'cycle') && !parseLatLon(toLabel);
+      const legTo = (namedEnd ? toLabel : cleanStopName(rl.arrivalPoint?.commonName)) || toLabel;
 
       const rawPoly = parseTflLineString(rl.path?.lineString);
       const fallbackPts: Coord[] = [];
@@ -394,7 +397,7 @@ function parseTflJourneys(
 
       const dir =
         m === 'walk' || m === 'cycle'
-          ? (rl.instruction?.summary || `Walk to ${legTo}`).trim()
+          ? `${m === 'cycle' ? 'Cycle' : 'Walk'} to ${legTo}` // TfL's own sentence has the full station name, cut off on the watch
           : cleanStopName(routeOpt?.directions?.[0] || rl.instruction?.summary || legTo);
 
       legs.push({
