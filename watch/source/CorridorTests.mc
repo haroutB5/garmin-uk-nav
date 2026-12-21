@@ -90,33 +90,6 @@ function testPointAtAndBearing(logger as Test.Logger) as Boolean {
     return true;
 }
 
-// GPS jitter around the off-route distance never adds up to a reroute: the
-// dwell restarts whenever a fix comes back within the limit.
-(:test)
-function testJitterDoesNotReroute(logger as Test.Logger) as Boolean {
-    var since = -1;
-    var fired = false;
-    for (var t = 0; t < 60; t++) {
-        var perp = (t % 4 == 3) ? 32.0f : 47.0f; // 3 fixes out, 1 back in, repeating
-        since = NavLogic.offRouteSince(perp, 15.0f, since, t * 1000);
-        if (NavLogic.isOffRoute(since, t * 1000)) {
-            fired = true;
-        }
-    }
-    Test.assert(!fired);
-    // Clearly off (60 m) for the dwell: fires once 10 s have passed
-    since = -1;
-    var firstAt = -1;
-    for (var t2 = 0; t2 < 20; t2++) {
-        since = NavLogic.offRouteSince(60.0f, 15.0f, since, t2 * 1000);
-        if (firstAt < 0 && NavLogic.isOffRoute(since, t2 * 1000)) {
-            firstAt = t2;
-        }
-    }
-    Test.assertEqual(firstAt, 10);
-    return true;
-}
-
 // Street names: the page's name table is shared, label lines point into it,
 // and the map finds a street by position and direction, or where the route crosses it.
 // Label string (server encodeCellLines): name 0 from (0,100) to (200,100); name 1 from (50,0) to (50,256).

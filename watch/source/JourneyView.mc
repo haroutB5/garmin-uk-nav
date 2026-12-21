@@ -88,6 +88,9 @@ class JourneyView extends WatchUi.View {
         var menu = new WatchUi.Menu2({ :title => "Trip Actions" });
         var tid = trip["id"] as String?;
         var saved = (tid != null) && OfflineStore.hasTrip(tid);
+        if (_more > 0) {
+            menu.addItem(new WatchUi.MenuItem("Other routes", _more + " more to choose from", "others", {}));
+        }
         menu.addItem(new WatchUi.MenuItem(saved ? "Re-save Offline" : "Save for Offline", "Itinerary + map tiles", "save", {}));
         menu.addItem(new WatchUi.MenuItem("Start", "Turn-by-turn from this leg", "nav", {}));
         menu.addItem(new WatchUi.MenuItem("Overview", "Trip map pages", "map", {}));
@@ -294,9 +297,9 @@ class JourneyView extends WatchUi.View {
             : (isOffline
                 ? ["Offline · Menu: Overview", "Offline · Menu", "Offline"] as Array<String>
                 : ((_more > 0)
-                    ? ["Back: " + _more + " more routes", "Back: " + _more + " more", "Menu"] as Array<String>
+                    ? [_more + (_more == 1 ? " other route: Back" : " other routes: Back"), "Back: " + _more + " more", "+" + _more] as Array<String>
                     : ["Menu: Overview · Save", "Menu: Overview", "Menu"] as Array<String>));
-        dc.setColor(isOffline ? 0xF59E0B : 0x64748B, Graphics.COLOR_TRANSPARENT);
+        dc.setColor(isOffline ? 0xF59E0B : ((_more > 0) ? 0x22D3EE : 0x94A3B8), Graphics.COLOR_TRANSPARENT);
         _mq.drawFirstFitting(dc, 6, (h * 84) / 100, Graphics.FONT_XTINY, footers);
     }
 }
@@ -354,6 +357,8 @@ class JourneyActionsDelegate extends WatchUi.Menu2InputDelegate {
         if (id.equals("save")) {
             var dl = new OfflineDownloaderView(_journey.trip);
             WatchUi.pushView(dl, new WatchUi.BehaviorDelegate(), WatchUi.SLIDE_UP);
+        } else if (id.equals("others")) {
+            WatchUi.popView(WatchUi.SLIDE_RIGHT); // the list opens underneath
         } else if (id.equals("nav")) {
             _journey.startNavigate();
         } else if (id.equals("map")) {
