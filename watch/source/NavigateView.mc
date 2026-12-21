@@ -555,7 +555,10 @@ class NavigateView extends WatchUi.View {
             return false;
         }
         var m = _legs[i]["m"];
-        return !(m instanceof String) || "walk".equals(m) || "cycle".equals(m);
+        if (!(m instanceof String)) {
+            return true;
+        }
+        return (m as String).equals("walk") || (m as String).equals("cycle");
     }
 
     private function isTransitLeg(i as Number) as Boolean {
@@ -1199,7 +1202,7 @@ class NavigateView extends WatchUi.View {
         var label = (trip["to"] instanceof String) ? (trip["to"] as String) : "Destination";
         var walk = _legs.size() == 1 && _isWalk;
         var m = currentLeg();
-        var mode = !walk ? "transit" : ((m != null && "cycle".equals(m["m"])) ? "cycle" : "walk");
+        var mode = !walk ? "transit" : ((m != null && "cycle".equals(m["m"] as Object?)) ? "cycle" : "walk");
         var rv = new RoutePickerView(_gps, end, label, mode);
         WatchUi.switchToView(rv, new RoutePickerViewDelegate(rv), WatchUi.SLIDE_LEFT);
     }
@@ -1232,7 +1235,7 @@ class NavigateView extends WatchUi.View {
         var l = _legs[i];
         if (isWalkLeg(i)) {
             var to = (l["to"] instanceof String) ? NavLogic.niceName(l["to"] as String) : "";
-            return ("cycle".equals(l["m"]) ? "Cycle to " : "Walk to ") + to;
+            return ("cycle".equals(l["m"] as Object?) ? "Cycle to " : "Walk to ") + to;
         }
         return lineName(l);
     }
@@ -2273,7 +2276,7 @@ class NavigateView extends WatchUi.View {
         var fix = _gps.hasGoodFix(System.getTimer());
         // What he has to do about it comes before how he looks at the map.
         if (_ask == ASK_STATION) {
-            var next = (legIndex + 1 < _legs.size()) ? (_legs[legIndex + 1] as Dictionary)["m"] : null;
+            var next = (legIndex + 1 < _legs.size()) ? (_legs[legIndex + 1] as Dictionary)["m"] as Object? : null;
             var stop = "bus".equals(next) || "tram".equals(next);
             var q = (stop ? "At the stop? " : (_hadFix ? "In the station? " : "At the platform? ")) + (_touch ? "Tap" : "Start");
             return [q, C_WARN];
@@ -2648,7 +2651,7 @@ class NavigateView extends WatchUi.View {
                 var path = _path;
                 var left = (path != null) ? (path.total - _along) : 0.0f;
                 if (left < 0.0f) { left = 0.0f; }
-                if (path == null && GeoMath.isNum(leg["dist"])) {
+                if (path == null && GeoMath.isNum(leg["dist"] as Object?)) {
                     left = (leg["dist"] as Numeric).toFloat();
                 }
                 var mps = (leg["m"] instanceof String && (leg["m"] as String).equals("cycle")) ? CYCLE_MPS : WALK_MPS;
@@ -2663,7 +2666,7 @@ class NavigateView extends WatchUi.View {
                     }
                     sec += (mins > 0) ? mins * 60 : 0;
                 }
-                if (GeoMath.isNum(leg["dist"]) && _stops.size() > 0 && _stopsLeft >= 0) {
+                if (GeoMath.isNum(leg["dist"] as Object?) && _stops.size() > 0 && _stopsLeft >= 0) {
                     dist += ((leg["dist"] as Numeric).toFloat() * _stopsLeft / _stops.size()).toNumber();
                 }
             }
@@ -2671,7 +2674,7 @@ class NavigateView extends WatchUi.View {
         sec = NavLogic.secondsToEnd(nowSec(), sec, _legs, legIndex + 1);
         for (var i = legIndex + 1; i < _legs.size(); i++) {
             var l = _legs[i];
-            if (GeoMath.isNum(l["dist"])) {
+            if (GeoMath.isNum(l["dist"] as Object?)) {
                 dist += (l["dist"] as Numeric).toNumber();
             }
         }
@@ -2845,7 +2848,7 @@ class NavigateView extends WatchUi.View {
     private function drawAskButton(dc as Graphics.Dc, leg as Dictionary, top as Number) as Void {
         var missed = _ask == ASK_MISSED;
         var last = legIndex + 1 >= _legs.size();
-        var m = leg["m"];
+        var m = leg["m"] as Object?;
         var what = "bus".equals(m) ? "bus" : ("tram".equals(m) ? "tram" : "train");
         var q = missed ? "Get off at the next stop" : "Off the " + what + "?";
         var act = missed ? "New route" : (last ? "Finish" : "Yes, go on");

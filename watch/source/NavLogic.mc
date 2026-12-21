@@ -387,8 +387,8 @@ module NavLogic {
         var t = nowSec + leftSec;
         for (var i = from; i < legs.size(); i++) {
             var l = legs[i];
-            var ride = GeoMath.isNum(l["mins"]) ? (l["mins"] as Numeric).toNumber() * 60 : 0;
-            var m = l["m"];
+            var ride = GeoMath.isNum(l["mins"] as Object?) ? (l["mins"] as Numeric).toNumber() * 60 : 0;
+            var m = l["m"] as Object?;
             var walk = "walk".equals(m) || "cycle".equals(m);
             if (!walk && l["dep"] instanceof String && l["arr"] instanceof String) {
                 var dep = parseHHMM(l["dep"] as String);

@@ -102,12 +102,12 @@ class HomeView extends WatchUi.View {
             return;
         }
         try {
-            Storage.setValue(CACHE_KEY, {
-                "src" => cacheSource(),
-                "home" => _homePlace,
-                "work" => _workPlace,
-                "favs" => _favs
-            } as Application.PropertyValueType);
+            var d = {} as Dictionary;
+            d["src"] = cacheSource();
+            d["home"] = _homePlace;
+            d["work"] = _workPlace;
+            d["favs"] = _favs;
+            Storage.setValue(CACHE_KEY, d as Application.Storage.ValueType);
         } catch (e) {
             // Storage full (offline maps): works without the copy.
         }
@@ -228,7 +228,7 @@ class HomeView extends WatchUi.View {
         for (var i = 0; i < _favs.size(); i++) {
             s = s + "|" + _favs[i]["n"] + ">" + _favs[i]["q"];
         }
-        return s;
+        return s as String;
     }
 
     // After the save view has popped back to this screen: open the menu again
@@ -339,7 +339,7 @@ class HomeView extends WatchUi.View {
         dc.drawText(w / 2, (h * 50) / 100, Graphics.FONT_SMALL, _status, Graphics.TEXT_JUSTIFY_CENTER);
 
         dc.setColor(Graphics.COLOR_LT_GRAY, Graphics.COLOR_TRANSPARENT);
-        var hint = _gps.hasFix ? "GPS ready · Tap Menu" : "Waiting GPS · Tap Menu";
+        var hint = (_gps.hasFix ? "GPS ready" : "Waiting for GPS") + (System.getDeviceSettings().isTouchScreen ? " · Tap" : " · Start");
         dc.drawText(w / 2, (h * 70) / 100, Graphics.FONT_XTINY, hint, Graphics.TEXT_JUSTIFY_CENTER);
     }
 

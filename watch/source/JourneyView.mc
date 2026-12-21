@@ -118,7 +118,7 @@ class JourneyView extends WatchUi.View {
             return; // already navigating with the plan as it was
         }
         if (code == 200 && data instanceof Dictionary) {
-            var oldId = trip["id"];
+            var oldId = trip["id"] as Object?;
             trip = data as Dictionary;
             var id = trip["id"];
             if (id instanceof String && !(id as String).equals(oldId)) {
@@ -188,7 +188,7 @@ class JourneyView extends WatchUi.View {
         var leg = _legs[legIndex] as Dictionary;
         var col = GeoMath.parseHexColor(leg["c"] as String?, 0x0098D4);
         var lineName = (leg["ln"] instanceof String) ? (leg["ln"] as String) : "Leg";
-        var mins = GeoMath.isNum(leg["mins"]) ? (leg["mins"] as Numeric).toNumber().toString() + "m" : "";
+        var mins = GeoMath.isNum(leg["mins"] as Object?) ? (leg["mins"] as Numeric).toNumber().toString() + "m" : "";
         var eta = (trip["eta"] instanceof String) ? (trip["eta"] as String) : "";
         var isOffline = (trip["offline"] == true) || !ApiClient.isPhoneConnected();
 
@@ -247,7 +247,7 @@ class JourneyView extends WatchUi.View {
         }
         if (plat.length() > 0) {
             detail1 = (detail1.length() > 0) ? (detail1 + " · " + plat) : plat;
-        } else if (GeoMath.isNum(leg["dist"])) {
+        } else if (GeoMath.isNum(leg["dist"] as Object?)) {
             var dStr = GeoMath.formatDist(leg["dist"] as Numeric);
             detail1 = (detail1.length() > 0) ? (detail1 + " · " + dStr) : dStr;
         }

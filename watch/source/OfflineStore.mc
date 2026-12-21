@@ -20,7 +20,7 @@ module OfflineStore {
         var idx = listTrips();
         for (var i = 0; i < idx.size(); i++) {
             var item = idx[i] as Dictionary;
-            if (tripId.equals(item["id"])) {
+            if (tripId.equals(item["id"] as Object?)) {
                 return true;
             }
         }
@@ -104,7 +104,7 @@ module OfflineStore {
     function indexWith(summary as Dictionary, others as Array<Dictionary>) as Array<Dictionary> {
         var out = [summary] as Array<Dictionary>;
         for (var j = 0; j < others.size(); j++) {
-            if (!(summary["id"] as String).equals(others[j]["id"])) {
+            if (!(summary["id"] as String).equals(others[j]["id"] as Object?)) {
                 out.add(others[j]);
             }
         }
@@ -156,7 +156,7 @@ module OfflineStore {
 
         for (var i = 0; i < idx.size(); i++) {
             var item = idx[i] as Dictionary;
-            if (tripId.equals(item["id"])) {
+            if (tripId.equals(item["id"] as Object?)) {
                 if (item["tiles"] instanceof Array) {
                     tileIds = item["tiles"] as Array<String>;
                 }
