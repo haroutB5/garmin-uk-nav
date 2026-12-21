@@ -202,7 +202,7 @@ New foot route from the walker's position to the end of a **walking** leg (OSRM)
 ```
 - The stored trip is updated, so a later `/api/trip/:id` or nav tile shows the new route.
 - `have=<cells>` (0.3.2): the answer also carries `cor`, a `/api/nav-corridor` page (what is left of the 13 KB) of the new route's cells the watch doesn't hold yet, so the map is right as soon as the new route shows. With `more: 1` the watch fetches the rest from `/api/nav-corridor`.
-- `hdg` (0.5.0): the way he is walking, 0–359, sent only while moving. The route that carries on that way is used when it is at most 25 % or 120 m longer than the shortest one.
+- `hdg` (0.5.0): the way he is walking, 0–359, sent only while moving. The route that carries on that way is used when it is at most 25 % longer than the shortest one, and never more than 120 m longer.
 - `400` for missing input or a transit leg; `502` when no route is found.
 
 ### `GET /api/map-tile?tripId=<id>&tileId=<tileId>&w=454&h=454&colors=64&t=<hmac>` (Budget: ≤ 35 KB PNG)

@@ -225,7 +225,7 @@ export interface RerouteResponse {
   p: number[];
 }
 
-/** A new route may be this much longer to spare him turning round. */
+/** A new route may be a quarter longer, and never more than this, to spare a turn round. */
 const ONWARD_EXTRA_M = 120;
 
 /** Whole degrees 0..359, or undefined when absent or not a number. */
@@ -251,7 +251,7 @@ export async function computeReroute(
     routeOsrmPath(from, to, m, toName, fetchImpl),
     heading === undefined ? null : routeOsrmPath(from, to, m, toName, fetchImpl, heading).catch(() => null),
   ]);
-  const path = onward && (!best || onward.dist <= Math.max(best.dist * 1.25, best.dist + ONWARD_EXTRA_M)) ? onward : best;
+  const path = onward && (!best || onward.dist <= best.dist + Math.min(best.dist * 0.25, ONWARD_EXTRA_M)) ? onward : best;
   if (!path || path.raw.length < 2) return null;
   const poly = douglasPeucker(path.raw, 4, STORED_WALK_PTS);
   const turns = withArrival(path.turns, poly[poly.length - 1], toName);
