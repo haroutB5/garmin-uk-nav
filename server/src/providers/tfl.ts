@@ -1,6 +1,7 @@
 import { getLineColor, mapTflMode } from '../colors.js';
-import { douglasPeucker, round5 } from '../geo.js';
-import { collapseStraight, makeTurn, tflMod, withArrival } from '../turns.js';
+import { isRetryableStatus, UpstreamError } from '../errors.js';
+import { douglasPeucker, round5, STORED_WALK_PTS } from '../geo.js';
+import { capTurns, collapseStraight, makeTurn, tflMod, withArrival } from '../turns.js';
 import type {
   Coord,
   Departure,
@@ -143,7 +144,7 @@ export async function getTflNearby(
   appendTflKey(url, appKey);
 
   const res = await fetchImpl(url.toString(), { signal: AbortSignal.timeout(7000) });
-  if (!res.ok) return [];
+  if (!res.ok) throw new UpstreamError('TfL');
 
   const data = (await res.json()) as { stopPoints?: TflStopPoint[] };
   const rawStops = (data.stopPoints ?? [])
@@ -357,7 +358,7 @@ function parseTflJourneys(
       const poly =
         rawPoly.length >= 2
           ? onFoot
-            ? douglasPeucker(rawPoly, 6, 80)
+            ? douglasPeucker(rawPoly, 4, STORED_WALK_PTS)
             : douglasPeucker(rawPoly, 15, 40)
           : fallbackPts;
 
@@ -369,7 +370,7 @@ function parseTflJourneys(
 
       const turns: WalkTurn[] = onFoot
         ? withArrival(
-            collapseStraight(
+            capTurns(collapseStraight(
               (rl.instruction?.steps ?? [])
                 .filter((st) => typeof st.latitude === 'number' && typeof st.longitude === 'number')
                 .map((st, idx) => {
@@ -385,7 +386,7 @@ function parseTflJourneys(
                   const street = st.streetName || streetFromDescription(st.description);
                   return makeTurn(st.latitude!, st.longitude!, typ, typ === 'dep' ? '' : mod, street, st.distance ?? 0);
                 }),
-            ).slice(0, 14),
+            )),
             poly[poly.length - 1] ?? fallbackPts[fallbackPts.length - 1],
             legTo,
           )
@@ -589,6 +590,40 @@ export function optimizeTransitCandidates(
   return picked;
 }
 
+/** Once one search has routes, the slower ones get this long to add theirs. */
+const STRATEGY_GRACE_MS = 2500;
+
+/**
+ * Runs the searches side by side and returns what arrived within the grace window.
+ * Throws only when nothing was found and at least one search failed outright.
+ */
+export async function collectStrategies<T>(jobs: Array<Promise<T[]>>, graceMs = STRATEGY_GRACE_MS): Promise<T[][]> {
+  const out: T[][] = jobs.map(() => []);
+  let failed = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await new Promise<void>((resolve) => {
+    let left = jobs.length;
+    if (left === 0) resolve();
+    jobs.forEach((job, i) => {
+      job
+        .then((r) => {
+          out[i] = r;
+          if (r.length > 0 && timer === undefined) timer = setTimeout(resolve, graceMs);
+        })
+        .catch(() => {
+          failed = true;
+        })
+        .finally(() => {
+          if (--left === 0) resolve();
+        });
+    });
+  });
+  clearTimeout(timer);
+  const got = [...out]; // late answers must not change what we return
+  if (failed && got.every((r) => r.length === 0)) throw new UpstreamError('TfL');
+  return got;
+}
+
 async function fetchTflStrategy(
   fromStr: string,
   toStr: string,
@@ -606,11 +641,12 @@ async function fetchTflStrategy(
   appendTflKey(url, appKey);
   try {
     const res = await fetchImpl(url.toString(), { signal: AbortSignal.timeout(8500) });
-    if (!res.ok) return [];
+    if (isRetryableStatus(res.status)) throw new UpstreamError('TfL');
+    if (!res.ok) return []; // 300 (ambiguous), 400 and 404 mean TfL has no journey
     const data = (await res.json()) as TflJourneyResponse;
     return data.journeys ?? [];
   } catch {
-    return [];
+    throw new UpstreamError('TfL');
   }
 }
 
@@ -656,7 +692,7 @@ export async function planTflJourney(
           { mode: railModes, journeyPreference: 'LeastInterchange', walkingSpeed: 'fast', useRealTimeLiveArrivals: 'true' },
         ];
 
-  const batches = await Promise.all(
+  const batches = await collectStrategies(
     strategies.map((p) => fetchTflStrategy(fromStr, toStr, p, appKey, fetchImpl)),
   );
   const allCandidates = batches.flatMap((j) => parseTflJourneys(j, fromLabel, toLabel));

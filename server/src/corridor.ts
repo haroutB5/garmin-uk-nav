@@ -12,6 +12,7 @@
 // Source: OpenFreeMap's OpenMapTiles vector tiles (OSM data, z14), cached on disk.
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { writeFileAtomic } from './fsutil.js';
 import { readMvtLayer } from './mvt.js';
 import { shortStreet } from './turns.js';
 import type { Coord, StoredTrip } from './types.js';
@@ -461,8 +462,7 @@ async function loadSource(tx: number, ty: number, deps: CorridorDeps): Promise<S
       if (!res.ok) return null;
       buf = new Uint8Array(await res.arrayBuffer());
       try {
-        await fs.mkdir(path.dirname(file), { recursive: true });
-        await fs.writeFile(file, buf);
+        await writeFileAtomic(file, buf);
       } catch {
         // read-only disk: memory only
       }
@@ -477,6 +477,19 @@ async function loadSource(tx: number, ty: number, deps: CorridorDeps): Promise<S
   }
 }
 
+/** Streets change slowly; rebuild a cell after a month, like its source tile. */
+const CELL_MAX_AGE_MS = 30 * 86400 * 1000;
+const MAX_MEMORY_CELLS = 2000;
+
+function rememberCell(key: string, cd: CellData): void {
+  cellCache.set(key, cd);
+  if (cellCache.size > MAX_MEMORY_CELLS) cellCache.delete(cellCache.keys().next().value!);
+}
+
+export function _cellCacheSize(): number {
+  return cellCache.size;
+}
+
 /** Encoded cell, or null when its source tile can't be fetched. */
 export async function getCell(cx: number, cy: number, deps: CorridorDeps): Promise<CellData | null> {
   const key = cellKey(cx, cy);
@@ -484,9 +497,12 @@ export async function getCell(cx: number, cy: number, deps: CorridorDeps): Promi
   if (mem !== undefined) return mem;
   const file = path.join(deps.dataDir, 'corridor', CACHE_VERSION, `${key}.json`);
   try {
-    const cd = JSON.parse(await fs.readFile(file, 'utf8')) as CellData;
-    cellCache.set(key, cd);
-    return cd;
+    const st = await fs.stat(file);
+    if (Date.now() - st.mtimeMs < CELL_MAX_AGE_MS) {
+      const cd = JSON.parse(await fs.readFile(file, 'utf8')) as CellData;
+      rememberCell(key, cd);
+      return cd;
+    }
   } catch {
     // build it
   }
@@ -505,11 +521,9 @@ export async function getCell(cx: number, cy: number, deps: CorridorDeps): Promi
     return null;
   }
   const enc = cellFromSource(src, cx - tx * SUB, cy - ty * SUB);
-  cellCache.set(key, enc);
-  if (cellCache.size > 2000) cellCache.delete(cellCache.keys().next().value!);
+  rememberCell(key, enc);
   try {
-    await fs.mkdir(path.dirname(file), { recursive: true });
-    await fs.writeFile(file, JSON.stringify(enc));
+    await writeFileAtomic(file, JSON.stringify(enc));
   } catch {
     // memory only
   }

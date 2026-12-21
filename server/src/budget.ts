@@ -1,9 +1,11 @@
-import { decodeDeltaPoly, encodeDeltaPoly } from './turns.js';
+import { douglasPeucker } from './geo.js';
+import { capTurns, decodeDeltaPoly, encodeDeltaPoly } from './turns.js';
 import type {
   HomeResponse,
   NearbyResponse,
   PlanResponse,
   TripResponse,
+  WalkTurn,
 } from './types.js';
 
 export const BYTE_BUDGETS = {
@@ -13,8 +15,8 @@ export const BYTE_BUDGETS = {
   trip: 8 * 1024, // 8 KB
   mapTile: 35 * 1024, // 35 KB
   navTile: 25 * 1024, // 25 KB (heading-up Navigate map)
-  reroute: 3 * 1024, // 3 KB
-  rerouteCorridor: 10 * 1024, // streets sent with a reroute
+  reroute: 6 * 1024, // a new route: turns and geometry
+  rerouteTotal: 13 * 1024, // the new route plus the streets sent with it
   corridorPage: 14 * 1024, // one /api/nav-corridor page
 } as const;
 
@@ -99,6 +101,17 @@ function thinEveryOther<T>(pts: T[]): T[] {
   return next;
 }
 
+/** Short wording for a tight payload: the street is in its own field anyway. */
+function shortTurnText(t: WalkTurn): WalkTurn {
+  if (t.length <= 4 || !t[6]) return t;
+  return [t[0], t[1], t[2].replace(/ onto .*$/, ''), t[3], t[4], t[5], t[6]];
+}
+
+/**
+ * Fits a trip into 8 KB by dropping what the walker misses least, in order:
+ * overview detail, the train's shape, spare map descriptors, long wording, some
+ * walking geometry, stop names, and only then turn instructions.
+ */
 export function enforceTripBudget(res: TripResponse): TripResponse {
   const out: TripResponse = {
     ...res,
@@ -125,10 +138,11 @@ export function enforceTripBudget(res: TripResponse): TripResponse {
     tiles: res.tiles.slice(0, 5),
   };
 
-  if (jsonByteLength(out) <= BYTE_BUDGETS.trip) return out;
+  const fits = () => jsonByteLength(out) <= BYTE_BUDGETS.trip;
+  if (fits()) return out;
 
-  // Step 1: Trim intermediate stops to max 8 per leg (preserving destination stop)
-  // Keep `sp` aligned 1:1 with `stops` so watch GPS stop counting stays valid.
+  // 1: intermediate stops, max 8 per leg (keeping the stop to get off at).
+  // `sp` stays aligned 1:1 with `stops` so the watch's GPS stop count stays valid.
   for (const leg of out.legs) {
     if (leg.stops.length > 8) {
       const origLen = leg.stops.length;
@@ -143,78 +157,68 @@ export function enforceTripBudget(res: TripResponse): TripResponse {
       }
     }
   }
-  if (jsonByteLength(out) <= BYTE_BUDGETS.trip) return out;
+  if (fits()) return out;
 
-  // Step 1b: Navigate uses each leg's own geometry, so thin the overview line first
-  while (jsonByteLength(out) > BYTE_BUDGETS.trip && out.poly.length > 24) {
-    out.poly = thinEveryOther(out.poly);
-  }
-  if (jsonByteLength(out) <= BYTE_BUDGETS.trip) return out;
+  // 2: the overview line (Navigate uses each leg's own geometry)
+  while (!fits() && out.poly.length > 12) out.poly = thinEveryOther(out.poly);
+  if (fits()) return out;
 
-  // Step 1c: Transit legs only need their stops on the watch; drop their shape
+  // 3: transit legs only need their stops on the watch
   for (const leg of out.legs) {
     if (leg.m !== 'walk' && leg.m !== 'cycle' && leg.p) delete leg.p;
   }
-  if (jsonByteLength(out) <= BYTE_BUDGETS.trip) return out;
+  if (fits()) return out;
 
-  // Step 1d: Thin walking geometry (never below 16 points per leg)
-  for (let guard = 0; guard < 4 && jsonByteLength(out) > BYTE_BUDGETS.trip; guard++) {
-    let thinned = false;
+  // 4: saved-map descriptors past the overview and the first two legs
+  while (!fits() && out.tiles.length > 3) out.tiles.pop();
+  if (fits()) return out;
+
+  // 5: shorter wording
+  for (const leg of out.legs) leg.turns = leg.turns.map(shortTurnText);
+  if (fits()) return out;
+
+  // 6: walking geometry, spending the points where the line bends (never below 16 a leg)
+  for (const maxPts of [100, 70, 48, 32, 24, 16]) {
     for (const leg of out.legs) {
-      if (!leg.p || leg.p.length <= 32) continue;
-      leg.p = encodeDeltaPoly(thinEveryOther(decodeDeltaPoly(leg.p)));
-      thinned = true;
+      if (!leg.p || leg.p.length <= maxPts * 2) continue;
+      leg.p = encodeDeltaPoly(douglasPeucker(decodeDeltaPoly(leg.p), 5, maxPts));
     }
-    if (!thinned) break;
+    if (fits()) return out;
   }
-  if (jsonByteLength(out) <= BYTE_BUDGETS.trip) return out;
 
-  // Step 1e: Max 10 turns per leg (first nine + arrival)
-  for (const leg of out.legs) {
-    if (leg.turns.length > 10) {
-      leg.turns = [...leg.turns.slice(0, 9), leg.turns[leg.turns.length - 1]!];
-    }
-  }
-  if (jsonByteLength(out) <= BYTE_BUDGETS.trip) return out;
-
-  // Step 2: Trim walk turns to max 6 per leg
-  for (const leg of out.legs) {
-    if (leg.turns.length > 6) {
-      leg.turns = [...leg.turns.slice(0, 5), leg.turns[leg.turns.length - 1]!];
-    }
-  }
-  if (jsonByteLength(out) <= BYTE_BUDGETS.trip) return out;
-
-  // Step 3: Thin overall polyline while preserving start and end
-  while (jsonByteLength(out) > BYTE_BUDGETS.trip && out.poly.length > 12) {
-    const next: typeof out.poly = [];
-    for (let i = 0; i < out.poly.length; i += 2) {
-      next.push(out.poly[i]!);
-    }
-    const last = out.poly[out.poly.length - 1]!;
-    if (next[next.length - 1] !== last) next.push(last);
-    out.poly = next;
-  }
-  if (jsonByteLength(out) <= BYTE_BUDGETS.trip) return out;
-
-  // Step 4: Drop intermediate stop names (and stop coords) if still over budget
+  // 7: the remaining descriptors, then stop names
+  while (!fits() && out.tiles.length > 1) out.tiles.pop();
+  if (fits()) return out;
   for (const leg of out.legs) {
     if (leg.stops.length > 2) {
       leg.stops = [leg.stops[leg.stops.length - 1]!];
       if (leg.sp) delete leg.sp;
     }
   }
-  if (jsonByteLength(out) <= BYTE_BUDGETS.trip) return out;
+  if (fits()) return out;
 
-  // Step 5: Drop turns and extra tiles beyond overview if still over budget
-  for (const leg of out.legs) {
-    if (leg.turns.length > 2) {
-      leg.turns = [leg.turns[0]!, leg.turns[leg.turns.length - 1]!];
-    }
+  // 8: turns last, least useful first (turns.ts capTurns)
+  for (const maxTurns of [30, 24, 18, 14, 10, 6, 2]) {
+    for (const leg of out.legs) leg.turns = capTurns(leg.turns, maxTurns);
+    if (fits()) return out;
   }
-  while (jsonByteLength(out) > BYTE_BUDGETS.trip && out.tiles.length > 1) {
-    out.tiles.pop();
-  }
-
   return out;
+}
+
+/**
+ * Fits a reroute into its byte budget: thinner geometry first, instructions last.
+ */
+export function enforceRerouteBudget<T extends { turns: WalkTurn[]; p: number[] }>(res: T): T {
+  const fits = () => jsonByteLength(res) <= BYTE_BUDGETS.reroute;
+  if (fits()) return res;
+  res.turns = res.turns.map(shortTurnText);
+  for (const maxPts of [100, 70, 48, 32]) {
+    if (fits()) return res;
+    if (res.p.length > maxPts * 2) res.p = encodeDeltaPoly(douglasPeucker(decodeDeltaPoly(res.p), 5, maxPts));
+  }
+  for (const maxTurns of [30, 24, 18, 14, 10, 6]) {
+    if (fits()) return res;
+    res.turns = capTurns(res.turns, maxTurns);
+  }
+  return res;
 }

@@ -935,21 +935,58 @@
         return key ? { ...extra, 'X-Api-Key': key } : extra;
       }
 
+      const ERROR_TEXT = {
+        no_route: 'No route found. Check both places, or try another way to travel.',
+        upstream: 'The travel service is not answering. Try again in a minute.',
+        geocode_failed: 'Could not find that postcode or place. Try a full UK postcode or station name.',
+        missing_params: 'Enter both From and To locations.',
+        missing_fields: 'Enter a name and a place.',
+        invalid_coords: 'That location is not valid.',
+        reserved_id: 'Use Home or Work above for that place.',
+        trip_not_found: 'That trip has expired. Plan it again.',
+        not_found: 'That was already deleted.',
+      };
+
       async function apiFetch(url, opts = {}) {
-        const res = await fetch(url, {
-          ...opts,
-          headers: authHeaders(opts.headers || {}),
-        });
+        let res;
+        try {
+          res = await fetch(url, {
+            ...opts,
+            headers: authHeaders(opts.headers || {}),
+          });
+        } catch {
+          throw new Error('No connection to the server. Check your internet and try again.');
+        }
         if (res.status === 401) {
           keyCard.classList.remove('hidden');
-          showStatus('API key required. Enter WATCH_API_TOKEN above.', 'err');
+          showStatus('Enter your access key above to connect to your watch server.', 'err');
           throw new Error('unauthorized');
         }
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          throw new Error(data.err || 'Request failed (' + res.status + ')');
+          throw new Error(ERROR_TEXT[data.err] || 'Something went wrong (' + res.status + '). Try again.');
         }
         return data;
+      }
+
+      // Two taps for anything that can't be undone: the first one asks.
+      function confirmTap(btn, action) {
+        const idle = btn.textContent;
+        let timer = null;
+        btn.addEventListener('click', () => {
+          if (timer === null) {
+            btn.textContent = 'Delete?';
+            timer = setTimeout(() => {
+              timer = null;
+              btn.textContent = idle;
+            }, 4000);
+            return;
+          }
+          clearTimeout(timer);
+          timer = null;
+          btn.textContent = idle;
+          action();
+        });
       }
 
       $('toggleKeyBtn').addEventListener('click', () => {
@@ -1013,13 +1050,8 @@
       $('gpsBtn').addEventListener('click', fillGps);
 
       async function loadHome() {
-        const key = (localStorage.getItem(KEY_STORAGE) || '').trim();
-        if (!key) {
-          keyCard.classList.remove('hidden');
-          showStatus('Enter your Access Key above to connect to your watch server.');
-          return;
-        }
         try {
+          // A server without a token needs no key, so ask it before asking for one.
           const data = await apiFetch('/api/home');
           renderQueued(data.queued);
           renderPlaces(data.home || null, data.work || null);
@@ -1311,6 +1343,8 @@
         syncPlaceFormUI();
         clearFavStatus();
         $('favQuery').value = existing ? (LATLON_RE.test(existing.q || '') ? (existing.n || '') : (existing.q || existing.n || '')) : '';
+        // Saving without changing the text keeps the exact saved spot.
+        favQueryPick = existing ? { display: $('favQuery').value, q: `${existing.lat},${existing.lon}` } : null;
         $('favQuery').scrollIntoView({ behavior: 'smooth', block: 'center' });
         $('favQuery').focus();
       }
@@ -1374,7 +1408,7 @@
             delBtn.className = 'btn btn-danger';
             delBtn.textContent = '×';
             delBtn.setAttribute('aria-label', `Clear ${label}`);
-            delBtn.addEventListener('click', async () => {
+            confirmTap(delBtn, async () => {
               try {
                 await apiFetch(`/api/places/${slot}`, { method: 'DELETE' });
                 placesState[slot] = null;
@@ -1444,7 +1478,7 @@
           delBtn.className = 'btn btn-danger';
           delBtn.textContent = '×';
           delBtn.setAttribute('aria-label', `Delete ${f.n}`);
-          delBtn.addEventListener('click', async () => {
+          confirmTap(delBtn, async () => {
             try {
               await apiFetch(`/api/favourites/${encodeURIComponent(f.id)}`, { method: 'DELETE' });
               loadHome();
@@ -1511,10 +1545,7 @@
             await loadHome();
           }
         } catch (err) {
-          const msg = err.message === 'geocode_failed'
-            ? 'Could not find that postcode or place. Try a full UK postcode or station name.'
-            : err.message;
-          showFavStatus(msg, 'err');
+          showFavStatus(err.message, 'err');
         } finally {
           submitBtn.disabled = false;
         }
@@ -1628,8 +1659,6 @@
         async function fetchSuggestions(raw) {
           if (controller) controller.abort();
           const mySeq = ++seq;
-          const key = (localStorage.getItem(KEY_STORAGE) || '').trim();
-          if (!key) return;
           controller = new AbortController();
           try {
             const qs = new URLSearchParams({ q: raw, scope: 'web' });

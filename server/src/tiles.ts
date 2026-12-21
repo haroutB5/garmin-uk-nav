@@ -3,6 +3,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { signMapTile } from './auth.js';
 import { BYTE_BUDGETS } from './budget.js';
+import { writeFileAtomic } from './fsutil.js';
 import { computeTileViewport, projectToTilePixel } from './geo.js';
 import type { BBox, Coord, StoredTrip, TileDescriptor } from './types.js';
 
@@ -112,8 +113,7 @@ export async function fetchOrCacheBaseTile(
 
     // Persist to local disk cache (best effort)
     try {
-      await fs.mkdir(path.dirname(cachePath), { recursive: true });
-      await fs.writeFile(cachePath, buf);
+      await writeFileAtomic(cachePath, buf);
     } catch {
       // Ignore disk cache write errors on constrained/read-only filesystems
     }
@@ -339,7 +339,9 @@ export async function renderTripMapTile(
   });
 
   if (fetched.length > 0) {
-    baseCanvas = baseCanvas.composite(fetched);
+    // sharp crops before it composites inside one pipeline, which would shift the map
+    // under the route, so finish the grid first.
+    baseCanvas = sharp(await baseCanvas.composite(fetched).png({ compressionLevel: 1 }).toBuffer());
   }
 
   let croppedPipeline = baseCanvas.extract({

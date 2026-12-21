@@ -289,6 +289,12 @@ const CATEGORY_MAP: Record<string, CategoryRule> = {
   },
 };
 
+/** A chain we know by name, so its shops always win over a town of the same name. */
+export function isBrandQuery(rawQuery: string): boolean {
+  const q = normalizeSearchText(rawQuery);
+  return Boolean(UK_BRAND_ALIASES[q] ?? UK_BRAND_ALIASES[q.replace(/\s+/g, '')]);
+}
+
 export function isCategoryQuery(rawQuery: string): boolean {
   return Boolean(CATEGORY_MAP[normalizeSearchText(rawQuery)]);
 }

@@ -1,6 +1,7 @@
+import { isRetryableStatus, UpstreamError } from '../errors.js';
 import { haversineMeters, parseLatLon, round5 } from '../geo.js';
 import type { Coord } from '../types.js';
-import { isCategoryQuery, searchLocalTilePois } from './localPoi.js';
+import { isBrandQuery, isCategoryQuery, searchLocalTilePois, type LocalPoiMatch } from './localPoi.js';
 import { cleanStopName } from './tfl.js';
 
 export interface GeocodedPlace {
@@ -112,6 +113,11 @@ export interface GeocodeOptions {
   tflAppKey?: string;
 }
 
+/** Set by a lookup that broke, so "nothing found" isn't reported when nobody answered. */
+interface LookupHealth {
+  failed: boolean;
+}
+
 interface TflSearchMatch {
   id?: string;
   name?: string;
@@ -157,6 +163,36 @@ export function stripStationSuffix(query: string): string {
   return stripped || query;
 }
 
+const STATION_FILLER = new Set(['london', 'uk', 'station', 'stn', 'tube', 'underground', 'overground', 'rail', 'railway', 'train', 'dlr', 'tram', 'stop']);
+
+/** "Paddington London", "Bank tube": the station's name followed only by filler. */
+function isStationPlusFiller(query: string, station: string): boolean {
+  if (!station || !query.startsWith(`${station} `)) return false;
+  return query
+    .slice(station.length + 1)
+    .split(' ')
+    .every((w) => STATION_FILLER.has(w));
+}
+
+/**
+ * The town or city called exactly `query`, when the best local shop only contains the
+ * word in its name. Brand names and exact shop names never reach the extra lookup.
+ */
+async function townNamed(
+  query: string,
+  best: LocalPoiMatch,
+  osmNear: Array<{ item: NominatimItem; coord: Coord }>,
+  fetchImpl: typeof fetch,
+  health: LookupHealth,
+): Promise<GeocodedPlace | null> {
+  const q = normalizePlaceName(query);
+  if (normalizePlaceName(best.name) === q || isBrandQuery(query)) return null;
+  const isTown = (o: { item: NominatimItem }) =>
+    (o.item.category === 'place' || o.item.category === 'boundary') && normalizePlaceName(o.item.name ?? '') === q;
+  const found = osmNear.find(isTown) ?? (await searchNominatim(query, fetchImpl, null, health)).find(isTown);
+  return found ? place(found.coord, nominatimLabel(found.item, query)) : null;
+}
+
 function isStationMatch(m: TflSearchMatch): boolean {
   if (m.id?.startsWith('HUB')) return true;
   return (m.modes ?? []).some((mode) => STATION_MODES.has(mode));
@@ -167,6 +203,7 @@ async function searchTflStopPoints(
   query: string,
   appKey: string,
   fetchImpl: typeof fetch,
+  health: LookupHealth,
 ): Promise<Array<{ match: TflSearchMatch; coord: Coord }>> {
   try {
     const url = new URL(
@@ -181,7 +218,10 @@ async function searchTflStopPoints(
     if (appKey) url.searchParams.set('app_key', appKey);
 
     const res = await fetchImpl(url.toString(), { signal: AbortSignal.timeout(5000) });
-    if (!res.ok) return [];
+    if (!res.ok) {
+      if (isRetryableStatus(res.status)) health.failed = true;
+      return [];
+    }
     const json = (await res.json()) as { matches?: TflSearchMatch[] };
     const out: Array<{ match: TflSearchMatch; coord: Coord }> = [];
     for (const m of json.matches ?? []) {
@@ -191,6 +231,7 @@ async function searchTflStopPoints(
     }
     return out;
   } catch {
+    health.failed = true;
     return [];
   }
 }
@@ -211,6 +252,7 @@ async function searchNominatim(
   query: string,
   fetchImpl: typeof fetch,
   near: Coord | null,
+  health: LookupHealth,
   radiusM = NEAR_RADIUS_M,
 ): Promise<Array<{ item: NominatimItem; coord: Coord }>> {
   try {
@@ -230,7 +272,10 @@ async function searchNominatim(
       headers: { 'User-Agent': NOMINATIM_UA, Accept: 'application/json' },
       signal: AbortSignal.timeout(7000),
     });
-    if (!res.ok) return [];
+    if (!res.ok) {
+      if (isRetryableStatus(res.status)) health.failed = true;
+      return [];
+    }
     const items = (await res.json()) as NominatimItem[];
     const out: Array<{ item: NominatimItem; coord: Coord }> = [];
     for (const item of Array.isArray(items) ? items : []) {
@@ -240,6 +285,7 @@ async function searchNominatim(
     }
     return out;
   } catch {
+    health.failed = true;
     return [];
   }
 }
@@ -261,7 +307,8 @@ function place(coord: Coord, label: string): GeocodedPlace {
  *
  * Order: lat,lon literal -> postcode (postcodes.io) -> [when `near` is given]
  * TfL station within 50 km -> OSM place within 50 km -> TfL bus stop within 50 km
- * -> UK-wide OSM match.
+ * -> UK-wide OSM match. Null means no such place; throws UpstreamError when nothing
+ * was found and a lookup service was down.
  */
 export async function geocodeUK(
   rawQuery: string,
@@ -270,6 +317,7 @@ export async function geocodeUK(
 ): Promise<GeocodedPlace | null> {
   const query = rawQuery.trim();
   if (!query) return null;
+  const health: LookupHealth = { failed: false };
 
   const directCoord = parseLatLon(query);
   if (directCoord) {
@@ -318,7 +366,7 @@ export async function geocodeUK(
           }
           // Full street + postcode (e.g. "55 Edridge Road, CR0 1EG"): try bounded Nominatim
           // right around the postcode centroid for building-level precision, else use centroid.
-          const tight = await searchNominatim(query, fetchImpl, pcCoord, 1500);
+          const tight = await searchNominatim(query, fetchImpl, pcCoord, health, 1500);
           const bestTight = tight
             .filter((o) => haversineMeters(pcCoord, o.coord) <= 1500)
             .sort((a, b) => haversineMeters(pcCoord, a.coord) - haversineMeters(pcCoord, b.coord))[0];
@@ -329,7 +377,7 @@ export async function geocodeUK(
         }
       }
     } catch {
-      // Fall through to name search
+      health.failed = true; // Fall through to name search
     }
   }
 
@@ -341,9 +389,9 @@ export async function geocodeUK(
     const isNear = (c: Coord) => haversineMeters(near, c) <= NEAR_RADIUS_M;
     const isCat = isCategoryQuery(query);
     const [tfl, localPois, osm] = await Promise.all([
-      isCat ? Promise.resolve([]) : searchTflStopPoints(query, options.tflAppKey ?? '', fetchImpl),
+      isCat ? Promise.resolve([]) : searchTflStopPoints(query, options.tflAppKey ?? '', fetchImpl, health),
       searchLocalTilePois(query, near, fetchImpl, 5),
-      isCat ? Promise.resolve([]) : searchNominatim(query, fetchImpl, near),
+      isCat ? Promise.resolve([]) : searchNominatim(query, fetchImpl, near, health),
     ]);
     const tflNear = tfl.filter((t) => isNear(t.coord));
     const osmNear = osm
@@ -352,23 +400,21 @@ export async function geocodeUK(
 
     // Only let a TfL station win over a local shop/cafe when the station name genuinely matches!
     const normQ = normalizePlaceName(stripStationSuffix(query));
-    const station = tflNear.find((t) => {
-      if (!isStationMatch(t.match)) return false;
-      const sn = normalizePlaceName(cleanStopName(t.match.name));
-      // Whole-word containment keeps "Victoria" -> "Manchester Victoria" working
-      // without letting "lidl" pick "Lidlington".
-      return (
-        sn === normQ ||
-        sn.startsWith(normQ) ||
-        normQ.startsWith(sn) ||
-        ` ${sn} `.includes(` ${normQ} `)
-      );
-    });
+    const stationName = (t: { match: TflSearchMatch }) => normalizePlaceName(cleanStopName(t.match.name));
+    const stations = tflNear.filter((t) => isStationMatch(t.match));
+    // Whole words only: "Victoria" finds "Manchester Victoria", "lidl" does not find
+    // "Lidlington", and "Bank of England" is not Bank station.
+    const station =
+      stations.find((t) => stationName(t) === normQ) ??
+      stations.find((t) => ` ${stationName(t)} `.includes(` ${normQ} `) || isStationPlusFiller(normQ, stationName(t)));
     if (station) {
       return place(station.coord, cleanStopName(station.match.name) || query);
     }
 
     // Closest local OpenFreeMap POI (shops, supermarkets, coffee shops, cafes, chains)
+    // unless the words are a town of that name ("Leeds" is not Leeds Building Society).
+    const town = localPois.length > 0 && !isCat ? await townNamed(query, localPois[0]!, osmNear, fetchImpl, health) : null;
+    if (town) return town;
     if (localPois.length > 0) {
       const best = localPois[0]!;
       const label =
@@ -377,6 +423,10 @@ export async function geocodeUK(
           : best.name;
       return place([best.lat, best.lon], label);
     }
+
+    // A half-typed station name ("Kings Cr").
+    const partial = normQ.length >= 4 ? stations.find((t) => stationName(t).startsWith(normQ)) : undefined;
+    if (partial) return place(partial.coord, cleanStopName(partial.match.name) || query);
 
     for (const o of osmNear) {
       const label = nominatimLabel(o.item, query);
@@ -394,8 +444,9 @@ export async function geocodeUK(
   }
 
   // 3. UK-wide Nominatim (OpenStreetMap) fallback, then a weak nearby match as last resort.
-  const [top] = await searchNominatim(query, fetchImpl, null);
+  const [top] = await searchNominatim(query, fetchImpl, null, health);
   if (top) return place(top.coord, nominatimLabel(top.item, query));
 
+  if (!weakNear && health.failed) throw new UpstreamError('Place search');
   return weakNear;
 }

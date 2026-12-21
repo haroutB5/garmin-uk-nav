@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import { enforcePlanBudget } from '../budget.js';
 import type { Store } from '../db.js';
-import { douglasPeucker, isGreaterLondon, parseLatLon } from '../geo.js';
+import { UpstreamError } from '../errors.js';
+import { douglasPeucker, haversineMeters, isGreaterLondon, parseLatLon } from '../geo.js';
+import { prefetchStopCoords } from '../nav.js';
 import type {
   Coord,
   PlanMode,
@@ -92,6 +94,33 @@ function summarizeLegs(legs: TripLeg[]): string {
   return `${primary.ln} → ${transitLegs[transitLegs.length - 1]!.ln}`;
 }
 
+/** Longest straight-line distance answered with a walk when public transport was asked for. */
+const MAX_TRANSIT_WALK_M = 5000;
+/** A walking search that takes longer than this gets a second router started beside it. */
+const BACKUP_AFTER_MS = 2500;
+
+/** `first` if it has routes; otherwise `backup`, started early when `first` is slow. */
+export async function withBackup<T>(
+  first: Promise<T[]>,
+  backup: () => Promise<T[]>,
+  afterMs = BACKUP_AFTER_MS,
+): Promise<T[]> {
+  const main = first.catch((): T[] => []);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const slow = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), afterMs);
+  });
+  const early = await Promise.race([main, slow]);
+  clearTimeout(timer);
+  if (early && early.length > 0) return early;
+  const second = backup();
+  if (early) return second;
+  const winner = await Promise.race([main, second.catch((): T[] => [])]);
+  if (winner.length > 0) return winner;
+  const late = await main;
+  return late.length > 0 ? late : second;
+}
+
 export async function planUkJourney(
   fromRaw: string,
   toRaw: string,
@@ -140,22 +169,26 @@ export async function planUkJourney(
   const toLabel = toName && parseLatLon(toRaw) ? toName : toPlace.label;
 
   let candidates: PlannedRouteCandidate[] = [];
+  let upstreamFailed = false;
 
   const inLondon = isGreaterLondon(fromCoord) && isGreaterLondon(toCoord);
-  if (inLondon || (mode === 'transit' && (isGreaterLondon(fromCoord) || isGreaterLondon(toCoord)))) {
+  const useTfl = inLondon || (mode === 'transit' && (isGreaterLondon(fromCoord) || isGreaterLondon(toCoord)));
+  const planOsrm = () => planOsrmRoute(fromCoord, fromLabel, toCoord, toLabel, mode, fetchImpl);
+  if (useTfl) {
+    const tfl = planTflJourney(
+      fromCoord,
+      fromLabel,
+      toCoord,
+      toLabel,
+      mode,
+      deps.tflAppKey,
+      fetchImpl,
+      deps.pref ?? 'classic',
+    );
     try {
-      candidates = await planTflJourney(
-        fromCoord,
-        fromLabel,
-        toCoord,
-        toLabel,
-        mode,
-        deps.tflAppKey,
-        fetchImpl,
-        deps.pref ?? 'classic',
-      );
+      candidates = await (mode === 'transit' ? tfl : withBackup(tfl, planOsrm));
     } catch {
-      candidates = [];
+      upstreamFailed = true;
     }
   }
 
@@ -171,26 +204,24 @@ export async function planUkJourney(
         fetchImpl,
       );
     } catch {
-      candidates = [];
+      upstreamFailed = true;
+    }
+  }
+
+  // Someone who asked for public transport is only sent on foot when it is a walk.
+  const walkable = mode !== 'transit' || haversineMeters(fromCoord, toCoord) <= MAX_TRANSIT_WALK_M;
+  if (candidates.length === 0 && walkable) {
+    try {
+      candidates = await planOsrm();
+    } catch {
+      upstreamFailed = true;
     }
   }
 
   if (candidates.length === 0) {
-    try {
-      candidates = await planOsrmRoute(
-        fromCoord,
-        fromLabel,
-        toCoord,
-        toLabel,
-        mode,
-        fetchImpl,
-      );
-    } catch {
-      candidates = [];
-    }
+    if (upstreamFailed) throw new UpstreamError('Route planner');
+    return null;
   }
-
-  if (candidates.length === 0) return null;
 
   const opts: PlanOption[] = [];
   let primarySummary: QueuedTripSummary | null = null;
@@ -222,6 +253,18 @@ export async function planUkJourney(
       legGeos: cand.legGeos,
       tileTargets,
       summary,
+      ...(cand.legs.some((l) => l.m !== 'walk' && l.m !== 'cycle')
+        ? {
+            plan: {
+              from: fromCoord,
+              to: toCoord,
+              fromName: fromLabel,
+              toName: toLabel,
+              pref: deps.pref ?? 'classic',
+              at: nowSec,
+            },
+          }
+        : {}),
     };
 
     await deps.store.saveTrip(id, stored);
@@ -249,6 +292,9 @@ export async function planUkJourney(
     }
   }
 
+  // The first option is the usual pick: have its stops ready by the time it is opened.
+  prefetchStopCoords(candidates[0]!.legGeos, deps.tflAppKey, fetchImpl);
+
   const plan = enforcePlanBudget({
     from: fromLabel,
     to: toLabel,
@@ -256,4 +302,47 @@ export async function planUkJourney(
   });
 
   return { plan, primarySummary };
+}
+
+/** Departure times older than this are looked up again when a trip is opened. */
+export const STALE_TRIP_SECONDS = 8 * 60;
+
+/**
+ * A public-transport trip planned a while ago (usually sent from the phone) shows trains
+ * that have gone. Plans it again and returns the matching option, or null to keep the old one.
+ */
+export async function refreshStaleTrip(id: string, stored: StoredTrip, deps: PlannerDeps): Promise<{ id: string; stored: StoredTrip } | null> {
+  const q = stored.plan;
+  if (!q || Math.floor(Date.now() / 1000) - q.at < STALE_TRIP_SECONDS) return null;
+  let result: PlanResult | null;
+  try {
+    result = await planUkJourney(q.from.join(','), q.to.join(','), 'transit', {
+      ...deps,
+      fromName: q.fromName,
+      toName: q.toName,
+      pref: q.pref,
+    });
+  } catch {
+    return null;
+  }
+  if (!result) return null;
+  const lines = (t: StoredTrip) =>
+    t.trip.legs.filter((l) => l.m !== 'walk' && l.m !== 'cycle').map((l) => `${l.m}:${l.ln}`).join('|');
+  let pick: { id: string; stored: StoredTrip } | null = null;
+  for (const opt of result.plan.opts) {
+    const next = await deps.store.getTrip(opt.id);
+    if (!next || !next.plan) continue; // never swap a train for a walk behind the user's back
+    if (lines(next) === lines(stored)) {
+      pick = { id: opt.id, stored: next };
+      break;
+    }
+    pick ??= { id: opt.id, stored: next };
+  }
+  if (!pick) return null;
+  const queued = await deps.store.getQueuedTrip();
+  if (queued && queued.id === id) {
+    const t = pick.stored;
+    await deps.store.setQueuedTrip({ ...queued, id: pick.id, mins: t.trip.mins, eta: t.trip.eta, sum: t.summary });
+  }
+  return pick;
 }
