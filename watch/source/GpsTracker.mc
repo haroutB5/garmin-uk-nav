@@ -3,6 +3,7 @@ import Toybox.Lang;
 import Toybox.Math;
 import Toybox.Position;
 import Toybox.System;
+import Toybox.Time;
 import Toybox.WatchUi;
 
 // Battery: outside Navigate (and the live map) the app only asks for one-shot
@@ -10,13 +11,20 @@ import Toybox.WatchUi;
 // the walker call hold() in onShow and release() in onHide, which switches to
 // continuous GPS only while at least one of them is visible.
 class GpsTracker {
+    // A position good enough to plan a trip from (live, or only minutes old).
     var hasFix as Boolean = false;
+    // Any position at all, e.g. where the watch last had GPS yesterday.
+    var hasApprox as Boolean = false;
     var lat as Double = 51.5074d;
     var lon as Double = -0.1278d;
     var headingRad as Float = 0.0f;
     var speed as Float = 0.0f;
     var lastFixMs as Number = -1000000;
     var accuracy as Position.Quality = Position.QUALITY_NOT_AVAILABLE;
+    // When the position was taken (System.getTimer clock)
+    private var _posMs as Number = -1000000;
+    const PLAN_MAX_AGE_MS = 300000; // plan again from GPS after 5 min in the app
+    const LAST_KNOWN_MAX_S = 600;   // a "last known" position this old may be another place
 
     private var _active as Boolean = false;
     private var _holds as Number = 0;
@@ -101,6 +109,20 @@ class GpsTracker {
         return 100.0f;
     }
 
+    // May a trip be planned from this position? `ageS`: seconds since it was taken,
+    // or null when the watch doesn't say.
+    function plannable(q as Position.Quality, ageS as Number?) as Boolean {
+        if (q >= Position.QUALITY_POOR) {
+            return true;
+        }
+        return q == Position.QUALITY_LAST_KNOWN && ageS != null && ageS >= 0 && ageS <= LAST_KNOWN_MAX_S;
+    }
+
+    // The held position is recent enough to plan from.
+    function readyToPlan(nowMs as Number) as Boolean {
+        return hasFix && (nowMs - _posMs) < PLAN_MAX_AGE_MS;
+    }
+
     // A fix good and fresh enough to steer by.
     // A live fix (POOR or better: city streets often report POOR) from the last
     // 15 s. LAST_KNOWN and stale positions don't count: indoors they are where
@@ -150,9 +172,11 @@ class GpsTracker {
         applyInfo(info);
         checkProximityAlerts();
         if (_onUpdateCb != null) {
+            // Navigate decides itself whether this fix changes what it shows.
             (_onUpdateCb as Method).invoke();
+        } else {
+            WatchUi.requestUpdate();
         }
-        WatchUi.requestUpdate();
     }
 
     private function applyInfo(info as Position.Info) as Void {
@@ -163,13 +187,24 @@ class GpsTracker {
             var deg = pos.toDegrees();
             lat = deg[0];
             lon = deg[1];
-            hasFix = true;
-            if (accuracy >= Position.QUALITY_POOR) {
-                lastFixMs = System.getTimer();
+            hasApprox = true;
+            var when = info.when;
+            var age = (when != null) ? (Time.now().value() - when.value()).toNumber() : null;
+            if (plannable(accuracy, age)) {
+                hasFix = true;
+                var live = accuracy >= Position.QUALITY_POOR;
+                _posMs = System.getTimer() - ((live || age == null) ? 0 : age * 1000);
+                if (live) {
+                    lastFixMs = System.getTimer();
+                }
             }
         }
+        // Without a live fix the last speed means nothing: "still walking" from
+        // before a tunnel must not steer the arrow or the turn-around check.
         var sp = info.speed;
-        if (sp != null) {
+        if (accuracy < Position.QUALITY_POOR) {
+            speed = 0.0f;
+        } else if (sp != null) {
             speed = sp;
         }
         var hd = info.heading;

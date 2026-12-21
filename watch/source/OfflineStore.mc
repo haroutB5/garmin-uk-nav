@@ -91,11 +91,24 @@ module OfflineStore {
             "tiles" => tileIds
         };
 
-        var nextIdx = [summary] as Array<Dictionary>;
-        for (var j = 0; j < idx.size(); j++) {
-            nextIdx.add(idx[j]);
+        // Read the list again: making room above may have deleted older trips,
+        // which must not come back as entries that open nothing.
+        if (!safeSet(KEY_INDEX, indexWith(summary, listTrips()), tripId)) {
+            deleteTrip(tripId);
+            return false;
         }
-        return safeSet(KEY_INDEX, nextIdx, tripId);
+        return true;
+    }
+
+    // The new trip first, then the others.
+    function indexWith(summary as Dictionary, others as Array<Dictionary>) as Array<Dictionary> {
+        var out = [summary] as Array<Dictionary>;
+        for (var j = 0; j < others.size(); j++) {
+            if (!(summary["id"] as String).equals(others[j]["id"])) {
+                out.add(others[j]);
+            }
+        }
+        return out;
     }
 
     function saveTileBitmap(tripId as String, tileId as String, bmp as Object) as Boolean {
@@ -159,7 +172,11 @@ module OfflineStore {
         for (var j = 0; j < tileIds.size(); j++) {
             Storage.deleteValue("ti_" + tripId + "_" + tileIds[j]);
         }
-        Storage.setValue(KEY_INDEX, nextIdx);
+        try {
+            Storage.setValue(KEY_INDEX, nextIdx);
+        } catch (e) {
+            // Storage still full: the entry stays listed, and opening it says so.
+        }
     }
 
     function findEvictCandidate(protectTripId as String?) as String? {

@@ -171,6 +171,8 @@ class CorridorMap {
     var keys as Array<String> = [] as Array<String>;
     var points as Number = 0;
     var decoded as Number = 0;
+    // How far (world px, squared) the cell decoded last was: off screen needs no redraw.
+    var lastDecodedD2 as Double = 0.0d;
     // Street names (one table for the session) and each cell's named lines.
     var names as Array<String> = [] as Array<String>;
     private var _nameIdx as Dictionary<String, Number> = {} as Dictionary<String, Number>;
@@ -311,6 +313,7 @@ class CorridorMap {
                 break;
             }
             decodeAt(best);
+            lastDecodedD2 = bestD;
             done++;
         }
         return done;

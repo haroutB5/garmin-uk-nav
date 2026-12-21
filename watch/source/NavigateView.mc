@@ -96,7 +96,8 @@ class NavigateView extends WatchUi.View {
     var tilesLoaded as Number = 0;
 
     // Corridor street map (vector, held on the watch: no requests while on route)
-    var corridor as CorridorMap = new CorridorMap();
+    private var _streets as CorridorLoader;
+    var corridor as CorridorMap;
     // Street names on the map (0.3.2)
     var labels as StreetLabels = new StreetLabels();
     private var _pathVer as Number = 0;
@@ -113,19 +114,6 @@ class NavigateView extends WatchUi.View {
     private var _chipCy as Number = 60;
     private var _chipH as Number = 50;
     private var _noteCy as Number = 106;
-    const COR_NONE = 0;
-    const COR_LOADING = 1;
-    const COR_READY = 2;
-    const COR_FAILED = 3;
-    var corState as Number = 0;
-    private var _corInFlight as Boolean = false;
-    private var _corPages as Number = 0;
-    private var _corFails as Number = 0;
-    private var _corRetryAt as Number = 0;
-    private var _edgeReqMs as Number = -100000;
-    private var _edgeFetch as Boolean = false;
-    private var _edgeAt as String? = null;
-    private var _offCorridor as Boolean = false;
 
     // Off route without a connection: guide back to the nearest point of the route
     private var _backLat as Double = 0.0d;
@@ -178,8 +166,11 @@ class NavigateView extends WatchUi.View {
     private var _zoomMinusY as Number = 252;
     private var _zoomBtnR as Number = 20;
 
-    function initialize(tripData as Dictionary, gps as GpsTracker, startLeg as Number) {
+    // streets: the journey screen's loader, usually done before Start is pressed.
+    function initialize(tripData as Dictionary, gps as GpsTracker, startLeg as Number, streets as CorridorLoader) {
         View.initialize();
+        _streets = streets;
+        corridor = streets.map;
         trip = tripData;
         _gps = gps;
         if (trip["legs"] instanceof Array) {
@@ -235,7 +226,7 @@ class NavigateView extends WatchUi.View {
         _timer = t;
         _forceTile = true;
         _wasConnected = ApiClient.isPhoneConnected();
-        startCorridor();
+        _streets.open(legIndex, method(:onStreets));
         update();
         WatchUi.requestUpdate();
     }
@@ -248,6 +239,7 @@ class NavigateView extends WatchUi.View {
             t.stop();
         }
         _timer = null;
+        _streets.close();
         _gps.setListener(null);
         _gps.release();
         // Free the bitmap while hidden.
@@ -696,7 +688,7 @@ class NavigateView extends WatchUi.View {
         }
         _wasConnected = connected;
 
-        checkCorridorEdge(now);
+        _streets.follow(now, _gps.lat, _gps.lon, legIndex, _rerouting);
         maybeFetchTile(now, _gps.lat, _gps.lon);
     }
 
@@ -1172,13 +1164,7 @@ class NavigateView extends WatchUi.View {
             // The new route's streets came with it: the map is right at once.
             var cor = d["cor"];
             if (cor instanceof Dictionary) {
-                var added = corridor.addPage(cor as Dictionary);
-                if (corridor.size() > 0 && corState != COR_READY) {
-                    corState = COR_READY;
-                }
-                if ((cor as Dictionary)["more"] == 1 && added > 0 && !corridor.isFull()) {
-                    fetchCorridorPage(null);
-                }
+                _streets.adopt(cor as Dictionary);
             }
             if (d["turns"] instanceof Array && d["p"] instanceof Array) {
                 leg["turns"] = d["turns"];
@@ -1204,100 +1190,20 @@ class NavigateView extends WatchUi.View {
     // Corridor street map
     // ------------------------------------------------------------------
 
-    private function startCorridor() as Void {
-        if (corState == COR_READY || _corInFlight || _tripId == null) {
-            return;
-        }
-        corState = COR_LOADING;
-        _corPages = 0;
-        fetchCorridorPage(null);
-    }
-
-    // One page of the trip corridor (at == null) or of the cells around `at`.
-    private function fetchCorridorPage(at as String?) as Void {
-        if (_corInFlight || !ApiClient.isPhoneConnected()) {
-            if (corridor.size() == 0 && corState == COR_LOADING) {
-                corState = COR_FAILED;
-            }
-            return;
-        }
-        _corInFlight = true;
-        _edgeFetch = at != null;
-        _edgeAt = at;
-        Perf.ev(at != null ? "req nav-corridor at" : "req nav-corridor");
-        ApiClient.fetchCorridor(_tripId, legIndex, at, corridor.haveParam(), method(:onCorridor));
-    }
-
-    function onCorridor(code as Number, data as Dictionary or String or Null) as Void {
-        Perf.ev("resp nav-corridor " + code);
-        _corInFlight = false;
-        var wasEdge = _edgeFetch;
-        var edgeAt = _edgeAt;
-        _edgeFetch = false;
-        _edgeAt = null;
-        if (code == 200 && data instanceof Dictionary) {
-            _corFails = 0;
-            var d = data as Dictionary;
-            var added = corridor.addPage(d);
-            _corPages++;
-            // Stop paging when hidden, no new cells arrived, or the watch cache is full
-            // (prevents an eviction/refetch loop on very long walks).
-            if (_visible && d["more"] == 1 && _corPages < 16 && added > 0 && !corridor.isFull()) {
-                fetchCorridorPage(wasEdge ? edgeAt : null);
-            } else if (corridor.size() > 0) {
-                corState = COR_READY;
-                // The corridor replaces the raster tiles.
-                if (!_tileStatic) {
-                    _tile = null;
-                }
-            } else if (!wasEdge) {
-                corState = COR_FAILED;
-            }
-        } else {
-            if (code == 404 && !wasEdge) {
-                // Expired/offline trip won't appear on the server: fall back immediately without retrying.
-                _corFails = 6;
-            } else {
-                _corFails++;
-            }
-            _corRetryAt = System.getTimer() + (_corFails < 3 ? 5000 : 30000);
-            if (corridor.size() == 0) {
-                corState = COR_FAILED; // raster tiles until a retry works
-            }
+    // The loader has an answer. Streets replace the raster tiles.
+    function onStreets() as Void {
+        if (corridor.size() > 0 && !_tileStatic) {
+            _tile = null;
         }
         WatchUi.requestUpdate();
     }
 
-    // Past (or about to pass) the edge of the held streets: fetch the cells
-    // around the walker. Rare by design; the route line and arrow carry on
-    // over whatever is held meanwhile, with an "Updating map" note.
-    private function checkCorridorEdge(now as Number) as Void {
-        if (corState == COR_FAILED && !_corInFlight && now >= _corRetryAt && _corFails < 6) {
-            corState = COR_LOADING;
-            _corPages = 0;
-            fetchCorridorPage(null);
-            return;
-        }
-        if (corridor.size() == 0) {
-            _offCorridor = false;
-            return;
-        }
-        var wx = Corridor.worldX(_gps.lon);
-        var wy = Corridor.worldY(_gps.lat);
-        _offCorridor = !corridor.covers(wx, wy);
-        var near = _offCorridor || corridor.nearEdge(wx, wy, NavLogic.EDGE_PX);
-        if (near && !_corInFlight && !_rerouting && (now - _edgeReqMs) >= NavLogic.EDGE_GAP_MS) {
-            _edgeReqMs = now;
-            fetchCorridorPage(_gps.lat.format("%.5f") + "," + _gps.lon.format("%.5f"));
-        }
-    }
-
     // The small note over the map while streets are being fetched.
     function mapNote() as String? {
-        if (_rerouting || (_edgeFetch && _corInFlight) || (_offCorridor && corridor.size() > 0)) {
+        if (_rerouting || _streets.isUpdating()) {
             return "Updating map";
         }
-        if (corState == COR_LOADING && corridor.size() == 0) {
+        if (_streets.isLoading() && corridor.size() == 0) {
             return "Loading map";
         }
         return null;
@@ -1314,7 +1220,7 @@ class NavigateView extends WatchUi.View {
         if (!_isWalk || !_visible || _tileInFlight || now < _tileRetryAt) {
             return;
         }
-        if (corridor.size() > 0 || corState == COR_LOADING || corState == COR_NONE) {
+        if (corridor.size() > 0 || _streets.isLoading() || _streets.state == CorridorLoader.NONE) {
             return;
         }
         if (!ApiClient.isPhoneConnected()) {

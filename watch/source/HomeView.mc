@@ -1,3 +1,5 @@
+import Toybox.Application;
+import Toybox.Application.Storage;
 import Toybox.Graphics;
 import Toybox.Lang;
 import Toybox.Timer;
@@ -15,6 +17,12 @@ class HomeView extends WatchUi.View {
     private var _menuOpened as Boolean = false;
     private var _visible as Boolean = false;
     private var _needsKey as Boolean = false;
+    // The last answer is kept on the watch, so the menu opens at once (and Home
+    // and Work are there without a phone) while the server is asked again.
+    const CACHE_KEY = "home1";
+    private var _known as Boolean = false; // Home/Work came from the server or that copy
+    private var _menu as WatchUi.Menu2? = null;
+    private var _menuSig as String = "";
 
     function initialize(gps as GpsTracker) {
         View.initialize();
@@ -25,7 +33,12 @@ class HomeView extends WatchUi.View {
         _visible = true;
         _gps.refresh();
         if (!_loaded) {
+            Config.reload();
+            loadCache();
             refresh();
+            if (_known) {
+                openMenuSoon(50);
+            }
         }
     }
 
@@ -36,13 +49,81 @@ class HomeView extends WatchUi.View {
     // Called by the app when the Access key / server URL settings change.
     function onSettingsChanged() as Void {
         _menuOpened = false;
+        // Possibly another server or key: what we hold may not belong to it.
+        _known = false;
+        _homePlace = null;
+        _workPlace = null;
+        _queued = null;
+        _favs = [] as Array<Dictionary>;
+        loadCache();
         refresh();
     }
 
-    // Re-fetch home data and open the main menu again when it arrives.
+    // Re-fetch home data; the menu opens again at once if we hold anything.
     function refreshAndReopen() as Void {
         _menuOpened = false;
         refresh();
+        if (_known) {
+            openMenuSoon(200);
+        }
+    }
+
+    // Which server and key the kept copy belongs to (a hash: the key itself is
+    // never written to storage).
+    private function cacheSource() as Number {
+        return (Config.getBaseUrl() + "|" + Config.getApiToken()).hashCode();
+    }
+
+    private function loadCache() as Void {
+        if (!Config.hasApiToken()) {
+            return;
+        }
+        try {
+            var raw = Storage.getValue(CACHE_KEY);
+            if (!(raw instanceof Dictionary)) {
+                return;
+            }
+            var d = raw as Dictionary;
+            if (d["src"] != cacheSource()) {
+                Storage.deleteValue(CACHE_KEY);
+                return;
+            }
+            _homePlace = (d["home"] instanceof Dictionary) ? (d["home"] as Dictionary) : null;
+            _workPlace = (d["work"] instanceof Dictionary) ? (d["work"] as Dictionary) : null;
+            _favs = (d["favs"] instanceof Array) ? (d["favs"] as Array<Dictionary>) : ([] as Array<Dictionary>);
+            _known = true;
+        } catch (e) {
+            // No copy: the menu waits for the server, as on a first start.
+        }
+    }
+
+    private function saveCache() as Void {
+        if (!_known) {
+            return;
+        }
+        try {
+            Storage.setValue(CACHE_KEY, {
+                "src" => cacheSource(),
+                "home" => _homePlace,
+                "work" => _workPlace,
+                "favs" => _favs
+            } as Application.PropertyValueType);
+        } catch (e) {
+            // Storage full (offline maps): works without the copy.
+        }
+    }
+
+    function placesKnown() as Boolean {
+        return _known;
+    }
+
+    // What the menus show under Home and Work.
+    function placeText(slot as String) as String {
+        var place = getPlace(slot);
+        if (place == null && !_known) {
+            return Places.UNKNOWN;
+        }
+        return Places.subtitle(place, SearchFlow.available());
     }
 
     function refresh() as Void {
@@ -78,11 +159,14 @@ class HomeView extends WatchUi.View {
             } else {
                 _queued = null;
             }
-            _status = "Ready";
+            _known = true;
+            _status = "Up to date";
+            saveCache();
         } else {
             _status = ApiClient.describeError(code);
         }
         WatchUi.requestUpdate();
+        updateMenu();
         // Only open the menu if the home screen is still on top; otherwise the
         // late response would stack a second menu over whatever the user opened.
         if (!_menuOpened && _visible) {
@@ -101,18 +185,66 @@ class HomeView extends WatchUi.View {
         } else {
             _homePlace = place;
         }
+        saveCache();
+        updateMenu();
+    }
+
+    // Fresh data while the menu is open: change the texts where they are. A new
+    // phone trip or changed favourites need a new menu, which starts with Home
+    // in focus again, so a tap already on its way still means Home.
+    private function updateMenu() as Void {
+        var m = _menu;
+        if (m == null) {
+            return;
+        }
+        if (!menuSignature().equals(_menuSig) && WatchUi.getCurrentView()[0] == m) {
+            var next = buildMenu();
+            var at = next.findItemById("place:home");
+            if (at >= 0) {
+                next.setFocus(at);
+            }
+            WatchUi.switchToView(next, new HomeMenuDelegate(self, _gps, _favs), WatchUi.SLIDE_IMMEDIATE);
+            return;
+        }
+        setSubLabel(m, "place:home", placeText(Places.HOME));
+        setSubLabel(m, "place:work", placeText(Places.WORK));
+        setSubLabel(m, "refresh", _status);
+        WatchUi.requestUpdate();
+    }
+
+    private function setSubLabel(m as WatchUi.Menu2, id as String, text as String) as Void {
+        var at = m.findItemById(id);
+        if (at < 0) {
+            return;
+        }
+        var item = m.getItem(at);
+        if (item != null) {
+            item.setSubLabel(text);
+        }
+    }
+
+    private function menuSignature() as String {
+        var s = (_queued != null) ? ("" + (_queued as Dictionary)["id"]) : "";
+        for (var i = 0; i < _favs.size(); i++) {
+            s = s + "|" + _favs[i]["n"] + ">" + _favs[i]["q"];
+        }
+        return s;
     }
 
     // After the save view has popped back to this screen: open the menu again
     // once the transition has settled (never push from inside a pop).
     function reopenMenuSoon() as Void {
+        openMenuSoon(200);
+    }
+
+    private function openMenuSoon(ms as Number) as Void {
         _menuOpened = false;
         var old = _reopenTimer;
         if (old != null) {
             old.stop();
         }
         var t = new Timer.Timer();
-        t.start(method(:onReopenTimer), 200, false);
+        t.start(method(:onReopenTimer), ms, false);
         _reopenTimer = t;
     }
 
@@ -125,6 +257,10 @@ class HomeView extends WatchUi.View {
 
     function openMainMenu() as Void {
         _menuOpened = true;
+        WatchUi.pushView(buildMenu(), new HomeMenuDelegate(self, _gps, _favs), WatchUi.SLIDE_UP);
+    }
+
+    private function buildMenu() as WatchUi.Menu2 {
         var menu = new WatchUi.Menu2({ :title => new MenuTitle("UK Transit Nav", "v" + Config.appVersion()) });
 
         if (_needsKey) {
@@ -146,9 +282,8 @@ class HomeView extends WatchUi.View {
 
         // Home and Work: always the first two places, just under a queued phone trip.
         if (!_needsKey) {
-            var canSearch = SearchFlow.available();
-            menu.addItem(new WatchUi.MenuItem("Home", Places.subtitle(_homePlace, canSearch), "place:home", {}));
-            menu.addItem(new WatchUi.MenuItem("Work", Places.subtitle(_workPlace, canSearch), "place:work", {}));
+            menu.addItem(new WatchUi.MenuItem("Home", placeText(Places.HOME), "place:home", {}));
+            menu.addItem(new WatchUi.MenuItem("Work", placeText(Places.WORK), "place:work", {}));
         }
 
         var offTrips = OfflineStore.listTrips();
@@ -177,7 +312,9 @@ class HomeView extends WatchUi.View {
 
         menu.addItem(new WatchUi.MenuItem("Refresh", _status, "refresh", {}));
 
-        WatchUi.pushView(menu, new HomeMenuDelegate(self, _gps, _favs), WatchUi.SLIDE_UP);
+        _menu = menu;
+        _menuSig = menuSignature();
+        return menu;
     }
 
     function onUpdate(dc as Graphics.Dc) as Void {
@@ -286,6 +423,9 @@ class HomeMenuDelegate extends WatchUi.Menu2InputDelegate {
             var place = _home.getPlace(slot);
             if (place != null) {
                 Places.planTo(_gps, place, slot);
+            } else if (!_home.placesKnown()) {
+                WatchUi.popView(WatchUi.SLIDE_DOWN);
+                _home.refreshAndReopen();
             } else if (SearchFlow.available()) {
                 // main menu + the search view on top of it
                 SearchFlow.start(_gps, new PickCtx(slot, 2, _home));
@@ -294,8 +434,9 @@ class HomeMenuDelegate extends WatchUi.Menu2InputDelegate {
         }
         if (id.find("queued:") == 0) {
             var tripId = id.substring(7, id.length());
-            var loader = new TripLoaderView(tripId, _gps);
-            WatchUi.pushView(loader, new WatchUi.BehaviorDelegate(), WatchUi.SLIDE_LEFT);
+            // It may have been sent hours ago: ask for today's times.
+            var loader = new TripLoaderView(tripId, _gps, true, 0);
+            WatchUi.pushView(loader, new TripLoaderDelegate(loader), WatchUi.SLIDE_LEFT);
             return;
         }
         if (id.find("fav:") == 0) {
@@ -348,7 +489,7 @@ class OfflineTripsMenuDelegate extends WatchUi.Menu2InputDelegate {
         var tid = item.getId() as String;
         var trip = OfflineStore.loadTrip(tid);
         if (trip != null) {
-            var jv = new JourneyView(trip, _gps);
+            var jv = new JourneyView(trip, _gps, 0);
             WatchUi.pushView(jv, new JourneyDelegate(jv), WatchUi.SLIDE_LEFT);
         }
     }

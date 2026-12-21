@@ -5,6 +5,9 @@ import Toybox.System;
 import Toybox.WatchUi;
 
 module ApiClient {
+    // Points per walking leg we ask for (older servers ignore it and send 70).
+    const WALK_POINTS = "160";
+
     function buildHeaders() as Dictionary {
         var headers = {
             "Accept" => "application/json"
@@ -160,16 +163,22 @@ module ApiClient {
         );
     }
 
+    // fresh: plan an old timetable again (the answer may carry a new trip id).
     function fetchTrip(
         tripId as String,
+        fresh as Boolean,
         cb as Method(code as Number, data as Dictionary or String or Null) as Void
     ) as Void {
         var url = Config.getBaseUrl() + "/api/trip/" + tripId;
         var params = {
             "w" => Config.getScreenWidth().toString(),
             "h" => Config.getScreenHeight().toString(),
-            "colors" => Config.getPreferredColors().toString()
+            "colors" => Config.getPreferredColors().toString(),
+            "np" => WALK_POINTS
         };
+        if (fresh) {
+            params["fresh"] = "1";
+        }
         Communications.makeWebRequest(
             url,
             params,
@@ -208,7 +217,7 @@ module ApiClient {
         leg as Number,
         mode as String,
         name as String,
-        have as String,
+        have as String?,
         cb as Method(code as Number, data as Dictionary or String or Null) as Void
     ) as Void {
         var url = Config.getBaseUrl() + "/api/reroute";
@@ -218,9 +227,13 @@ module ApiClient {
             "leg" => leg.toString(),
             "mode" => mode,
             "name" => name,
-            // Streets of the new route ride along, minus the cells already held.
-            "have" => have
+            "np" => WALK_POINTS
         };
+        // Streets of the new route ride along, minus the cells already held
+        // (null: the route alone, after an answer too large for the watch).
+        if (have != null) {
+            params["have"] = have;
+        }
         if (tripId != null) {
             params["trip"] = tripId;
         }
@@ -266,8 +279,8 @@ module ApiClient {
     }
 
     // Navigate: heading-up map PNG centred on the walker. Image requests cannot
-    // carry headers, so the trip's nav signature (or, failing that, the key) goes
-    // in the query string.
+    // carry headers, so the trip's nav signature goes in the query string. The
+    // access key never does: URLs end up in logs.
     function fetchNavTile(
         params as Dictionary,
         tripId as String?,
@@ -282,8 +295,6 @@ module ApiClient {
         }
         if (navSig != null && navSig.length() > 0) {
             params["t"] = navSig;
-        } else if (Config.hasApiToken()) {
-            params["k"] = Config.getApiToken();
         }
         var opts = {
             :maxWidth => w,
@@ -300,7 +311,7 @@ module ApiClient {
     function describeError(code as Number) as String {
         if (code == -104) {
             return "Phone disconnected";
-        } else if (code == -300 || code == -2) {
+        } else if (code == -300 || code == -2 || code == -5 || code == -1001) {
             return "No signal / timeout";
         } else if (code == 401 || code == 403) {
             return "Access key rejected";
@@ -308,6 +319,12 @@ module ApiClient {
             return "Not found";
         } else if (code == -402 || code == -403) {
             return "Response too large";
+        } else if (code == 429) {
+            return "Busy, try in a minute";
+        } else if (code == 502 || code == 503 || code == 504) {
+            return "Route service down";
+        } else if (code >= 500) {
+            return "Server problem";
         }
         return "Network err " + code.toString();
     }

@@ -78,6 +78,13 @@ module GeoMath {
         return km.format("%.1f") + "km";
     }
 
+    // Black or white text, whichever reads on this line colour (Circle, Jubilee,
+    // Hammersmith & City and Waterloo & City need black).
+    function textOn(col as Number) as Number {
+        var lum = (((col >> 16) & 0xFF) * 299 + ((col >> 8) & 0xFF) * 587 + (col & 0xFF) * 114) / 1000;
+        return (lum > 150) ? 0x000000 : 0xFFFFFF;
+    }
+
     function parseHexColor(hex as String?, fallback as Number) as Number {
         if (hex == null || hex.length() < 6) {
             return fallback;
