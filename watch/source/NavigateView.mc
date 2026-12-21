@@ -857,6 +857,12 @@ class NavigateView extends WatchUi.View {
             _wantReroute = false;
             flash("No phone connection", 3000);
         }
+        if (_rerouting && NavLogic.answerLost(now - _lastRerouteMs, connected && !_wasConnected)) {
+            // The streets make the answer long: without them it gets through more easily.
+            _rerouting = false;
+            _rerouteLean = true;
+            _rerouteFails++;
+        }
         if (_off.off || _ta.wantsReroute() || _wantReroute) {
             var wait = NavLogic.rerouteWaitMs(_rerouteFails);
             if (_wantReroute || (connected && !_wasConnected)) {

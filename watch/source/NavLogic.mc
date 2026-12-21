@@ -38,6 +38,7 @@ module NavLogic {
     const TILE_TURN_DEG = 35.0f;  // ...or turning this much
     const TILE_MIN_MS = 8000;     // ...but at most every 8 s
     const REROUTE_GAP_MS = 15000;  // at most one reroute per 15 s
+    const ANSWER_LOST_MS = 30000;    // no answer at all by then: it is not coming
     const REROUTE_ANSWER_MS = 12000; // no answer by then: guide back to the route meanwhile
     const EDGE_PX = 100;           // fetch more streets this close (z17 px ~75 m) to the corridor's edge
     const EDGE_GAP_MS = 20000;     // ...at most every 20 s
@@ -369,6 +370,13 @@ module NavLogic {
     // (GpsTracker.accuracyMeters: good 6, usable 15, poor 40).
     function offRouteLimit(accuracyM as Float) as Float {
         return (accuracyM > 6.0f) ? OFF_ROUTE_M + accuracyM - 6.0f : OFF_ROUTE_M;
+    }
+
+    // Bluetooth can drop an answer without telling the app. Give up on a request sent
+    // `ageMs` ago after a while, or at once when the phone has just come back:
+    // waiting for ever would mean never asking again on this walk.
+    function answerLost(ageMs as Number, phoneBack as Boolean) as Boolean {
+        return phoneBack || ageMs >= ANSWER_LOST_MS;
     }
 
     // How long to wait before asking for a new route again, after `fails` failures

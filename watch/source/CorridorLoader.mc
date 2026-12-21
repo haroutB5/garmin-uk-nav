@@ -26,6 +26,7 @@ class CorridorLoader {
     private var _users as Number = 0;
     private var _listener as Method? = null;
     private var _inFlight as Boolean = false;
+    private var _askedMs as Number = 0;
     private var _pages as Number = 0;
     private var _fails as Number = 0;
     private var _retryAt as Number = 0;
@@ -74,6 +75,7 @@ class CorridorLoader {
             return;
         }
         _inFlight = true;
+        _askedMs = System.getTimer();
         _edgeAt = at;
         Perf.ev(at != null ? "req nav-corridor at" : "req nav-corridor");
         ApiClient.fetchCorridor(_tripId, _leg, at, map.haveParam(), method(:onPage));
@@ -130,6 +132,14 @@ class CorridorLoader {
     // Once a second while walking: retry a failed download, and fetch the streets
     // around the walker when he is past, or about to pass, the edge of the map.
     function follow(now as Number, lat as Double, lon as Double, leg as Number, hold as Boolean) as Void {
+        if (_inFlight && NavLogic.answerLost(now - _askedMs, false)) {
+            _inFlight = false;
+            _edgeAt = null;
+            _fails++;
+            if (state == LOADING) {
+                state = FAILED;
+            }
+        }
         if ((state == FAILED || state == NONE) && !_inFlight && now >= _retryAt && _fails < MAX_FAILS) {
             _leg = leg;
             state = LOADING;

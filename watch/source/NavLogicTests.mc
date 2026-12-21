@@ -669,3 +669,13 @@ function testDestBehind(logger as Test.Logger) as Boolean {
     Test.assertEqual(dh.onFix(100.0f, 170.0f, 150.0f, true), NavLogic.EV_CLEAR);
     return true;
 }
+
+// An answer Bluetooth dropped must not stop rerouting for the rest of the walk.
+(:test)
+function testAnswerLost(logger as Test.Logger) as Boolean {
+    Test.assert(!NavLogic.answerLost(0, false));
+    Test.assert(!NavLogic.answerLost(NavLogic.REROUTE_ANSWER_MS, false)); // slow, still waited for
+    Test.assert(NavLogic.answerLost(NavLogic.ANSWER_LOST_MS, false));
+    Test.assert(NavLogic.answerLost(1000, true));                         // the phone was away meanwhile
+    return true;
+}
