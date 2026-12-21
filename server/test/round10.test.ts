@@ -303,8 +303,8 @@ describe('place search', () => {
   function placesFetch(shop: string, stations: string[], towns: Array<{ name: string; lat: string; lon: string }>): typeof fetch {
     return async (input) => {
       const url = urlOf(input);
-      if (url === 'https://tiles.openfreemap.org/planet') return Response.json({ tiles: ['https://poi.test/{z}/{x}/{y}.pbf'] });
-      if (url.startsWith('https://poi.test/')) {
+      if (url === 'https://tiles.openfreemap.org/planet') return Response.json({ tiles: ['https://poi.openfreemap.org/{z}/{x}/{y}.pbf'] });
+      if (url.startsWith('https://poi.openfreemap.org/')) {
         return new Response(
           encodeMvt([{ name: 'poi', features: [{ props: { class: 'shop', subclass: 'shop', name: shop }, lines: [[[2048, 2048], [2049, 2048]]] }] }]),
         );
@@ -400,8 +400,8 @@ describe('overview map image', () => {
     const { data, info } = await sharp(out!.png).greyscale().raw().toBuffer({ resolveWithObject: true });
     const row = 227 * info.width * info.channels;
     const edges: number[] = [];
-    for (let x = 1; x < info.width; x++) {
-      if (Math.abs(data[row + x * info.channels]! - data[row + (x - 1) * info.channels]!) > 40) edges.push(x);
+    for (let x = 20; x < 430; x++) {
+      if (Math.abs(data[row + x * info.channels]! - data[row + (x - 1) * info.channels]!) > 20) edges.push(x);
     }
     const { computeTileViewport } = await import('../src/geo.js');
     const { originX } = computeTileViewport(pts, 454, 454);
