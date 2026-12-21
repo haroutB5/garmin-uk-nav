@@ -278,10 +278,19 @@ class JourneyView extends WatchUi.View {
         } else if (dir.length() > 0) {
             detail2 = dir;
         }
-        dc.setColor(Graphics.COLOR_LT_GRAY, Graphics.COLOR_TRANSPARENT);
+        // What the "!" in the route list is about: he should know before he sets off.
+        var warn = trip["disr"];
+        var hasWarn = (warn instanceof String) && (warn as String).length() > 0;
+        if (hasWarn) {
+            detail2 = warn as String;
+        }
+        dc.setColor(hasWarn ? 0xF59E0B : Graphics.COLOR_LT_GRAY, Graphics.COLOR_TRANSPARENT);
         var xh = dc.getFontHeight(Graphics.FONT_XTINY);
         var lines2 = (y + 2 * xh - 4 <= startTop - 2) ? 2 : 1;
-        _mq.drawFit(dc, 5, y, [Graphics.FONT_XTINY] as Array<Graphics.FontType>, detail2, lines2);
+        // A two-line title leaves no room on the smallest screens: never under Start.
+        if (y + xh - 4 <= startTop || hasWarn) {
+            _mq.drawFit(dc, 5, y, [Graphics.FONT_XTINY] as Array<Graphics.FontType>, detail2, lines2);
+        }
 
         // Main action: Start (tap it or press Select)
         var sW = (w * 46) / 100;

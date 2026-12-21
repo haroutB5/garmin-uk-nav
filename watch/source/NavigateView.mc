@@ -68,6 +68,7 @@ class NavigateView extends WatchUi.View {
     private var _stopAlong as Array<Float> = [] as Array<Float>;
     private var _stopsLeft as Number = 0;
     private var _stopsByGps as Boolean = false;
+    private var _stopsRough as Boolean = false; // where the stops are is a guess; only the last one is certain
     private var _boarded as Boolean = false;    // GPS has seen the ride begin
     private var _atStop as Boolean = false;     // GPS has been right by the stop to get off at
     private var _calib as Number? = null;       // GPS count minus timetable count, for the tunnel after it
@@ -639,12 +640,17 @@ class NavigateView extends WatchUi.View {
 
     // Boarding point + each stop's coordinates, for counting stops from GPS.
     private function setUpStopChain(leg as Dictionary, legPts as Array<Array<Double>>) as Void {
-        if (!(leg["sp"] instanceof Array)) {
+        var sp = (leg["sp"] instanceof Array) ? NavLogic.decodePoly(leg["sp"] as Array) : ([] as Array<Array<Double>>);
+        _stopsRough = sp.size() == 0 || sp.size() != _stops.size();
+        if (_stopsRough) {
+            // No stop positions (always so outside London). The line itself is known, and
+            // with it where to get off: GPS still says when.
+            if (legPts.size() >= 2 && _stops.size() > 0) {
+                var line = new NavPath(legPts);
+                _stopPath = line;
+                _stopAlong = NavLogic.evenStops(line.total, _stops.size());
+            }
             return;
-        }
-        var sp = NavLogic.decodePoly(leg["sp"] as Array);
-        if (sp.size() == 0 || sp.size() != _stops.size()) {
-            return; // incomplete: timetable only
         }
         // Prefer the train's own route: TfL stop coordinates can be a station
         // hub centroid hundreds of metres from the platforms, so project each
@@ -986,6 +992,11 @@ class NavigateView extends WatchUi.View {
             // No stop list: only the clock knows.
             left = (_arrMin >= 0 && minsToArrive() <= 0) ? 0 : -1;
         }
+        // Only the last stop is listed (trains outside London): one name, not one stop.
+        var vague = _stopsRough && n == 1;
+        if (vague && left == 1) {
+            left = -1;
+        }
         _stopsLeft = left;
 
         // Alerts. What GPS sees is an order; what the clock says is a warning.
@@ -995,13 +1006,13 @@ class NavigateView extends WatchUi.View {
                 _transitArrivedMs = now;
                 alert(4);
                 flash("Get off now", 8000);
-            } else if (left == 1 && n > 1 && _gpsAlerted < 1) {
+            } else if (_gpsAlerted < 1 && ((left == 1 && n > 1) || (vague && endD < NavLogic.GET_READY_M))) {
                 _gpsAlerted = 1;
                 alert(4);
-                flash("Next stop: get off", 6000);
+                flash(_stopsRough ? "Get ready to get off" : "Next stop: get off", 6000);
             }
         } else if (!_stopsByGps && _gpsAlerted < 2) {
-            var soon = (left == 1 && n > 1 && _gpsAlerted < 1) || (n == 0 && left < 0 && _arrMin >= 0 && minsToArrive() == 1);
+            var soon = (left == 1 && n > 1 && _gpsAlerted < 1) || (left < 0 && _arrMin >= 0 && minsToArrive() == 1);
             if (left == 0 && _estAlerted < 2) {
                 _estAlerted = 2;
                 _transitArrivedMs = now;
@@ -1736,7 +1747,7 @@ class NavigateView extends WatchUi.View {
             drawBottomStrip(dc);
         } else {
             drawTransit(dc);
-            if (hasFlash) {
+            if (hasFlash && _ask == ASK_NONE) {
                 drawPill(dc, 7, _w / 2, (_h * 80) / 100, _flash, Graphics.COLOR_WHITE, 0x1E293B);
             }
         }
@@ -2259,7 +2270,9 @@ class NavigateView extends WatchUi.View {
         var fix = _gps.hasGoodFix(System.getTimer());
         // What he has to do about it comes before how he looks at the map.
         if (_ask == ASK_STATION) {
-            var q = (_hadFix ? "In the station? " : "At the platform? ") + (_touch ? "Tap" : "Start");
+            var next = (legIndex + 1 < _legs.size()) ? (_legs[legIndex + 1] as Dictionary)["m"] : null;
+            var stop = "bus".equals(next) || "tram".equals(next);
+            var q = (stop ? "At the stop? " : (_hadFix ? "In the station? " : "At the platform? ")) + (_touch ? "Tap" : "Start");
             return [q, C_WARN];
         }
         if (rerouteBusy()) {
@@ -2668,17 +2681,25 @@ class NavigateView extends WatchUi.View {
         dc.fillRoundedRectangle((_w - pillW) / 2, pillY, pillW, pillH, pillH / 2);
         dc.setColor(GeoMath.textOn(col), Graphics.COLOR_TRANSPARENT);
         var badge = lineName(leg);
-        if (dir.length() > 0) {
-            badge = badge + " to " + dir;
-        }
+        // The line's name must never scroll out of sight: a long direction goes on its
+        // own line, while it still matters (before he boards).
         var bf = Graphics.FONT_TINY;
+        var dirLine = "";
+        if (dir.length() > 0) {
+            var full = badge + " to " + dir;
+            if (dc.getTextWidthInPixels(full, bf) <= pillW - pillH) {
+                badge = full;
+            } else if (isWaiting() && _ask == ASK_NONE) {
+                dirLine = "to " + dir;
+            }
+        }
         _mq.drawInBox(dc, 4, (_w - pillW) / 2 + pillH / 2, pillY + (pillH - dc.getFontHeight(bf)) / 2, pillW - pillH, bf, badge, Graphics.TEXT_JUSTIFY_CENTER, _w / 2);
 
         // Big countdown
         var big = "";
         var sub = "";
         var bigCol = Graphics.COLOR_WHITE;
-        var est = !_stopsByGps; // the clock's count, not GPS's
+        var est = !_stopsByGps || (_stopsRough && _stopsLeft != 0); // the clock's count, or a guess, not GPS's
         if (_ask == ASK_MISSED) {
             big = "Missed stop";
             sub = dest;
@@ -2709,19 +2730,34 @@ class NavigateView extends WatchUi.View {
         dc.drawText(_w / 2, bigY, Graphics.FONT_LARGE, big, Graphics.TEXT_JUSTIFY_CENTER);
         var subY = bigY + dc.getFontHeight(Graphics.FONT_LARGE);
         dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-        _mq.drawCentered(dc, 5, subY, Graphics.FONT_TINY, sub);
+        // "get off at" goes before the name of the stop does; nothing here should scroll.
+        var subs = [sub] as Array<String>;
+        if (sub.find("get off at ") == 0) {
+            subs = [sub, "off at " + dest, dest, NavLogic.beforeSlash(dest)] as Array<String>;
+        } else if (sub.find("at ") == 0) {
+            subs = [sub, dest, NavLogic.beforeSlash(dest)] as Array<String>;
+        }
+        _mq.drawFirstFitting(dc, 5, subY, Graphics.FONT_TINY, subs);
 
         if (_ask != ASK_NONE) {
             drawAskButton(dc, leg, subY + dc.getFontHeight(Graphics.FONT_TINY));
         }
 
         // Remaining stops, top to bottom, ending at the stop to get off
-        var listTop = subY + dc.getFontHeight(Graphics.FONT_TINY) + 26;
+        var rowsTop = subY + dc.getFontHeight(Graphics.FONT_TINY);
+        var maxRows = 4;
+        if (dirLine.length() > 0) {
+            dc.setColor(C_DIM, Graphics.COLOR_TRANSPARENT);
+            _mq.drawCentered(dc, 14, rowsTop, Graphics.FONT_XTINY, dirLine);
+            rowsTop += dc.getFontHeight(Graphics.FONT_XTINY);
+            maxRows = 3;
+        }
+        var listTop = rowsTop + 26;
         var listBot = (_h * 77) / 100;
         var firstIdx = n - _stopsLeft;
         if (firstIdx < 0) { firstIdx = 0; }
         var shown = n - firstIdx;
-        if (shown > 4) { shown = 4; }
+        if (shown > maxRows) { shown = maxRows; }
         var lineX = (_w * 30) / 100;
         if (shown > 0 && _ask == ASK_NONE) {
             var gap = (shown > 1) ? (listBot - listTop) / (shown - 1) : 0;
@@ -2734,7 +2770,7 @@ class NavigateView extends WatchUi.View {
             dc.drawLine(lineX, ys[0] - 14, lineX, ys[shown - 1]);
             dc.setPenWidth(1);
             for (var k2 = 0; k2 < shown; k2++) {
-                // When more than 4 remain, the last row is the stop to get off.
+                // When more remain than fit, the last row is the stop to get off.
                 var si = (k2 == shown - 1) ? n - 1 : firstIdx + k2;
                 var isDest = si == n - 1;
                 dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
@@ -2742,14 +2778,15 @@ class NavigateView extends WatchUi.View {
                 dc.setColor(isDest ? col : C_BANNER, Graphics.COLOR_TRANSPARENT);
                 dc.fillCircle(lineX, ys[k2], isDest ? 6 : 3);
                 var nm = (_stops[si] instanceof String) ? (_stops[si] as String) : "";
-                if (k2 == shown - 2 && n - firstIdx > 4) {
+                if (k2 == shown - 2 && n - firstIdx > maxRows) {
                     nm = "... " + nm;
                 }
                 dc.setColor(isDest ? Graphics.COLOR_WHITE : C_DIM, Graphics.COLOR_TRANSPARENT);
                 var f = isDest ? Graphics.FONT_TINY : Graphics.FONT_XTINY;
                 var fh = dc.getFontHeight(f);
                 var b = _mq.chordBounds(dc, ys[k2] - fh / 2, fh);
-                _mq.drawInBox(dc, 10 + k2, lineX + 22, ys[k2] - fh / 2, b[1] - lineX - 28, f, nm, Graphics.TEXT_JUSTIFY_LEFT, lineX + 22);
+                nm = fitName(dc, f, nm, b[1] - lineX - 28);
+                dc.drawText(lineX + 22, ys[k2] - fh / 2, f, nm, Graphics.TEXT_JUSTIFY_LEFT);
             }
         }
 
@@ -2762,6 +2799,18 @@ class NavigateView extends WatchUi.View {
         _mq.drawFirstFitting(dc, 6, (_h * 86) / 100, Graphics.FONT_XTINY, (arr.length() > 0)
             ? ["Arr " + arr + " · " + how, "Arr " + arr] as Array<String>
             : [how] as Array<String>);
+    }
+
+    // A stop's name in the room there is: without its second half, else cut short.
+    private function fitName(dc as Graphics.Dc, f as Graphics.FontType, name as String, room as Number) as String {
+        if (dc.getTextWidthInPixels(name, f) <= room) {
+            return name;
+        }
+        var s = NavLogic.beforeSlash(name);
+        while (s.length() > 3 && dc.getTextWidthInPixels(s, f) > room) {
+            s = (s.substring(0, s.length() - 2) as String) + "…";
+        }
+        return s;
     }
 
     // The question, and the button that answers it.
@@ -2808,7 +2857,8 @@ class NavigateView extends WatchUi.View {
         dc.setColor(C_ROUTE, Graphics.COLOR_TRANSPARENT);
         _mq.drawCentered(dc, 9, (_h * 64) / 100, Graphics.FONT_SMALL, to);
         dc.setColor(C_DIM, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx, (_h * 76) / 100, Graphics.FONT_TINY, "at " + _arrivedAt + (_touch ? " · Tap to exit" : " · Start to exit"), Graphics.TEXT_JUSTIFY_CENTER);
+        var act = _touch ? "Tap to exit" : "Start to exit";
+        _mq.drawFirstFitting(dc, 13, (_h * 76) / 100, Graphics.FONT_TINY, ["at " + _arrivedAt + " · " + act, _arrivedAt + " · " + (_touch ? "Tap: exit" : "Start: exit"), act] as Array<String>);
     }
 
     private function pillFits(dc as Graphics.Dc, text as String) as Boolean {

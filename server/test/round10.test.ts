@@ -210,6 +210,20 @@ describe('public transport requests', () => {
   });
 });
 
+describe('public transport planner down', () => {
+  it('a walk given instead says why', async () => {
+    const down = (walkOnly: boolean): typeof fetch => async (input, init) =>
+      urlOf(input).includes('/JourneyResults/') ? new Response('', { status: walkOnly ? 404 : 503 }) : osrmOnly(10)(input, init);
+    const ask = async (app: CreatedApp['app'], mode: string) => {
+      const plan = await json(await app.request(`/api/plan?from=51.5308,-0.1238&to=51.511,-0.1175&mode=${mode}`));
+      return [plan.opts[0].disr, (await json(await app.request(`/api/trip/${plan.opts[0].id}`))).disr];
+    };
+    const { app } = await setup(down(false));
+    expect(await ask(app, 'transit')).toEqual([true, expect.stringContaining('trains and buses')]);
+    expect(await ask(app, 'walk')).toEqual([false, null]);
+  });
+});
+
 describe('bad request bodies', () => {
   it('answers 400 JSON, never a crash', async () => {
     const { app } = await setup(osrmOnly(4));

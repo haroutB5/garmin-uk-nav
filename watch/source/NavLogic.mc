@@ -79,6 +79,7 @@ module NavLogic {
     const STOP_NEAR_M = 120.0f;    // the stop to get off at counts as reached this close ahead
     const PASS_STOP_M = 30.0f;     // ...the ones before it here
     const THEN_M = 40.0f;          // two turns closer than this are told together
+    const GET_READY_M = 1500.0f;   // no stop list: warn this far before the last stop
     const OFF_VEHICLE_MPS = 2.5f;  // slower than this: could be on foot
     const NEXT_LEG_M = 60.0f;      // this close to where the next part starts...
     const NEXT_LEG_MS = 10000;     // ...on foot for this long: he is off the train
@@ -262,6 +263,22 @@ module NavLogic {
             }
         }
         return left;
+    }
+
+    // "Aldwych / Drury Lane" -> "Aldwych"
+    function beforeSlash(name as String) as String {
+        var at = name.find(" / ");
+        return (at != null && at > 0) ? name.substring(0, at) as String : name;
+    }
+
+    // Where the stops are when nobody knows: spread evenly, the last one (the only
+    // one that is certain) at the end of the line.
+    function evenStops(total as Float, n as Number) as Array<Float> {
+        var out = [] as Array<Float>;
+        for (var i = 1; i <= n; i++) {
+            out.add(total * i / n);
+        }
+        return out;
     }
 
     // Stops left by the clock after GPS went: its error against the last GPS count

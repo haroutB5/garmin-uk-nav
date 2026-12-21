@@ -96,6 +96,7 @@ function summarizeLegs(legs: TripLeg[]): string {
 
 /** Longest straight-line distance answered with a walk when public transport was asked for. */
 const MAX_TRANSIT_WALK_M = 5000;
+const NO_TRANSIT_ANSWER = 'No answer about trains and buses. Try again soon.';
 /** A walking search that takes longer than this gets a second router started beside it. */
 const BACKUP_AFTER_MS = 2500;
 
@@ -213,6 +214,9 @@ export async function planUkJourney(
   if (candidates.length === 0 && walkable) {
     try {
       candidates = await planOsrm();
+      // He asked for trains and buses and gets a walk because nobody answered, not
+      // because walking is best: say so.
+      if (mode === 'transit' && upstreamFailed) candidates = candidates.map((x) => ({ ...x, disr: x.disr || NO_TRANSIT_ANSWER }));
     } catch {
       upstreamFailed = true;
     }

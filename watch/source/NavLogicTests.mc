@@ -294,6 +294,19 @@ function testRerouteWait(logger as Test.Logger) as Boolean {
 }
 
 (:test)
+function testRoughStops(logger as Test.Logger) as Boolean {
+    var s = NavLogic.evenStops(900.0f, 3);
+    Test.assertEqual(s.size(), 3);
+    Test.assert(NavLogic.absF(s[0] - 300.0f) < 0.1f && NavLogic.absF(s[2] - 900.0f) < 0.1f);
+    // The last stop is reached where the line ends, however wrong the others are.
+    Test.assertEqual(NavLogic.stopsLeftByAlong(s, 700.0f, NavLogic.STOP_NEAR_M), 1);
+    Test.assertEqual(NavLogic.stopsLeftByAlong(s, 850.0f, NavLogic.STOP_NEAR_M), 0);
+    Test.assertEqual(NavLogic.beforeSlash("Aldwych / Drury Lane"), "Aldwych");
+    Test.assertEqual(NavLogic.beforeSlash("Victoria"), "Victoria");
+    return true;
+}
+
+(:test)
 function testMissedTurn(logger as Test.Logger) as Boolean {
     // Walks north past a turn at y = 0, one fix every 1.3 m.
     var ta = new TurnAround();
