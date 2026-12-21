@@ -2572,6 +2572,7 @@ class NavigateView extends WatchUi.View {
         var line2 = "";
         var short2 = "";
         var short3 = "";
+        var short4 = "";
         var col = C_DIM;
         var steps = _steps;
         if (_showPreview && steps != null && steps.current + 1 < _turns.size()) {
@@ -2589,6 +2590,7 @@ class NavigateView extends WatchUi.View {
             if (!nm.equals("walk") && !nm.equals("cycle")) {
                 line2 = "Then " + lineName(next);
                 short3 = lineName(next);
+                short4 = (next["ln"] instanceof String) ? (next["ln"] as String) : "";
                 var dir = (next["dir"] instanceof String) ? (next["dir"] as String) : "";
                 if (dir.length() > 0) {
                     line2 = line2 + " to " + dir;
@@ -2618,7 +2620,13 @@ class NavigateView extends WatchUi.View {
             }
             if (short3.length() > 0) {
                 cands.add("Then " + short3);
-                cands.add(short3);
+                var foot = _mq.chordBounds(dc, y1 + fh, dc.getFontHeight(Graphics.FONT_XTINY));
+                // "Piccadilly" says more than "Piccadil…"
+                if (short4.length() > 0) {
+                    short3 = short4;
+                    cands.add(short3);
+                }
+                cands.add(fitName(dc, Graphics.FONT_XTINY, short3, foot[1] - foot[0]));
             }
         }
         dc.setColor(col, Graphics.COLOR_TRANSPARENT);
@@ -2700,7 +2708,13 @@ class NavigateView extends WatchUi.View {
                 dirLine = "to " + dir;
             }
         }
-        _mq.drawInBox(dc, 4, (_w - pillW) / 2 + pillH / 2, pillY + (pillH - dc.getFontHeight(bf)) / 2, pillW - pillH, bf, badge, Graphics.TEXT_JUSTIFY_CENTER, _w / 2);
+        // Scrolling it would also redraw the whole ride ten times a second.
+        var badgeW = pillW - pillH / 2;
+        if (dc.getTextWidthInPixels(badge, bf) > badgeW) {
+            bf = Graphics.FONT_XTINY;
+            badge = fitName(dc, bf, badge, badgeW);
+        }
+        dc.drawText(_w / 2, pillY + (pillH - dc.getFontHeight(bf)) / 2, bf, badge, Graphics.TEXT_JUSTIFY_CENTER);
 
         // Big countdown
         var big = "";
@@ -2759,8 +2773,12 @@ class NavigateView extends WatchUi.View {
             rowsTop += dc.getFontHeight(Graphics.FONT_XTINY);
             maxRows = 3;
         }
-        var listTop = rowsTop + 26;
+        var rowH = dc.getFontHeight(Graphics.FONT_XTINY);
+        var listTop = rowsTop + (rowH * 2) / 3;
         var listBot = (_h * 77) / 100;
+        // Only as many rows as there is height for: names must not run into each other.
+        var room = (listBot > listTop) ? (listBot - listTop) * 10 / (rowH * 8) + 1 : 1;
+        if (maxRows > room) { maxRows = room; }
         var firstIdx = n - _stopsLeft;
         if (firstIdx < 0) { firstIdx = 0; }
         var shown = n - firstIdx;
@@ -2773,27 +2791,30 @@ class NavigateView extends WatchUi.View {
                 ys.add((shown > 1) ? listTop + k * gap : (listTop + listBot) / 2);
             }
             dc.setColor(col, Graphics.COLOR_TRANSPARENT);
-            dc.setPenWidth(8);
-            dc.drawLine(lineX, ys[0] - 14, lineX, ys[shown - 1]);
+            var big1 = (_w >= 300) ? 11 : 7;
+            var small1 = (_w >= 300) ? 7 : 5;
+            var nameX = lineX + _w / 20;
+            dc.setPenWidth((_w >= 300) ? 8 : 5);
+            dc.drawLine(lineX, ys[0] - big1 - 3, lineX, ys[shown - 1]);
             dc.setPenWidth(1);
             for (var k2 = 0; k2 < shown; k2++) {
                 // When more remain than fit, the last row is the stop to get off.
                 var si = (k2 == shown - 1) ? n - 1 : firstIdx + k2;
                 var isDest = si == n - 1;
                 dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-                dc.fillCircle(lineX, ys[k2], isDest ? 11 : 7);
+                dc.fillCircle(lineX, ys[k2], isDest ? big1 : small1);
                 dc.setColor(isDest ? col : C_BANNER, Graphics.COLOR_TRANSPARENT);
-                dc.fillCircle(lineX, ys[k2], isDest ? 6 : 3);
+                dc.fillCircle(lineX, ys[k2], isDest ? big1 / 2 + 1 : small1 / 2);
                 var nm = (_stops[si] instanceof String) ? (_stops[si] as String) : "";
-                if (k2 == shown - 2 && n - firstIdx > maxRows) {
+                if (k2 == shown - 2 && n - firstIdx > shown) {
                     nm = "... " + nm;
                 }
                 dc.setColor(isDest ? Graphics.COLOR_WHITE : C_DIM, Graphics.COLOR_TRANSPARENT);
                 var f = isDest ? Graphics.FONT_TINY : Graphics.FONT_XTINY;
                 var fh = dc.getFontHeight(f);
                 var b = _mq.chordBounds(dc, ys[k2] - fh / 2, fh);
-                nm = fitName(dc, f, nm, b[1] - lineX - 28);
-                dc.drawText(lineX + 22, ys[k2] - fh / 2, f, nm, Graphics.TEXT_JUSTIFY_LEFT);
+                nm = fitName(dc, f, nm, b[1] - nameX);
+                dc.drawText(nameX, ys[k2] - fh / 2, f, nm, Graphics.TEXT_JUSTIFY_LEFT);
             }
         }
 
@@ -2871,7 +2892,7 @@ class NavigateView extends WatchUi.View {
     private function pillFits(dc as Graphics.Dc, text as String) as Boolean {
         var ph = dc.getFontHeight(Graphics.FONT_XTINY) + 8;
         var chord = _mq.chordBounds(dc, _noteCy - ph / 2, ph);
-        return dc.getTextWidthInPixels(text, Graphics.FONT_XTINY) + 24 <= chord[1] - chord[0];
+        return dc.getTextWidthInPixels(text, Graphics.FONT_XTINY) + 10 <= chord[1] - chord[0];
     }
 
     private function drawPill(dc as Graphics.Dc, slot as Number, cx as Number, cy as Number, text as String, fg as Number, bg as Number) as Void {
@@ -2880,14 +2901,16 @@ class NavigateView extends WatchUi.View {
         var ph = fh + 8;
         var chord = _mq.chordBounds(dc, cy - ph / 2, ph);
         var maxPw = chord[1] - chord[0];
-        var pw = dc.getTextWidthInPixels(text, font) + 24;
+        var tw = dc.getTextWidthInPixels(text, font);
+        var pad = (tw + 24 <= maxPw) ? 12 : 5; // a tight pill before scrolling text
+        var pw = tw + 2 * pad;
         if (pw > maxPw) {
             pw = maxPw;
         }
         dc.setColor(bg, Graphics.COLOR_TRANSPARENT);
         dc.fillRoundedRectangle(cx - pw / 2, cy - ph / 2, pw, ph, ph / 2);
         dc.setColor(fg, Graphics.COLOR_TRANSPARENT);
-        _mq.drawInBox(dc, slot, cx - pw / 2 + 12, cy - fh / 2, pw - 24, font, text, Graphics.TEXT_JUSTIFY_CENTER, cx);
+        _mq.drawInBox(dc, slot, cx - pw / 2 + pad, cy - fh / 2, pw - 2 * pad, font, text, Graphics.TEXT_JUSTIFY_CENTER, cx);
     }
 
     // Turn icon: a stem from below plus an arm at the turn angle, ending in a head.
