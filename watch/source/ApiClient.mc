@@ -218,6 +218,7 @@ module ApiClient {
         mode as String,
         name as String,
         have as String?,
+        hdg as Float?,
         cb as Method(code as Number, data as Dictionary or String or Null) as Void
     ) as Void {
         var url = Config.getBaseUrl() + "/api/reroute";
@@ -233,6 +234,10 @@ module ApiClient {
         // (null: the route alone, after an answer too large for the watch).
         if (have != null) {
             params["have"] = have;
+        }
+        // The way he is walking: the new route carries on that way when it can.
+        if (hdg != null) {
+            params["hdg"] = hdg.toNumber().toString();
         }
         if (tripId != null) {
             params["trip"] = tripId;

@@ -103,6 +103,32 @@ describe('long walks', () => {
     expect(turns.at(-1)![4]).toBe('arr');
   });
 
+  // The straight-back route and one that carries on the way he walks, `extra` metres longer.
+  const twoWays = (extra: number, seen: string[]): typeof fetch => async (input) => {
+    const url = urlOf(input);
+    seen.push(url);
+    const body = (await osrm(4).json()) as any;
+    body.routes[0].distance = url.includes('&bearings=') ? 500 + extra : 500;
+    return new Response(JSON.stringify(body));
+  };
+
+  it('carries on the way he is walking when that is hardly longer', async () => {
+    const seen: string[] = [];
+    const { app } = await setup(twoWays(100, seen));
+    const r = await json(await app.request('/api/reroute?from=51.5,-0.12&to=51.52,-0.1&hdg=-10'));
+    expect(r.dist).toBe(600);
+    expect(seen.some((u) => u.includes('&bearings=350,60;'))).toBe(true);
+  });
+
+  it('turns him round when carrying on is a long way round, or when he stands still', async () => {
+    const seen: string[] = [];
+    const { app } = await setup(twoWays(400, seen));
+    expect((await json(await app.request('/api/reroute?from=51.5,-0.12&to=51.52,-0.1&hdg=90'))).dist).toBe(500);
+    seen.length = 0;
+    expect((await json(await app.request('/api/reroute?from=51.5,-0.12&to=51.52,-0.1&hdg=x'))).dist).toBe(500);
+    expect(seen).toHaveLength(1);
+  });
+
   it('keeps every turn of a 25-turn reroute', async () => {
     const { app } = await setup(osrmOnly(25));
     const r = await json(await app.request('/api/reroute?from=51.5,-0.12&to=51.52,-0.1&np=160'));

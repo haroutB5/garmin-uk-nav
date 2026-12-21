@@ -21,6 +21,7 @@ import {
   clampNavParams,
   clampWalkPts,
   computeReroute,
+  parseHeading,
   renderNavTile,
   resolveStopCoords,
   withNavGeometry,
@@ -411,7 +412,7 @@ export function createApp(deps: AppDeps = {}): CreatedApp {
 
     let result: Awaited<ReturnType<typeof computeReroute>> = null;
     try {
-      result = await computeReroute(from, to, mode, name, Math.max(0, legIndex), fetchImpl, clampWalkPts(c.req.query('np')));
+      result = await computeReroute(from, to, mode, name, Math.max(0, legIndex), fetchImpl, clampWalkPts(c.req.query('np')), parseHeading(c.req.query('hdg')));
     } catch {
       result = null;
     }

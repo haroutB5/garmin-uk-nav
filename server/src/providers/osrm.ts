@@ -56,8 +56,11 @@ export async function routeOsrmPath(
   mode: PlanMode,
   toLabel: string,
   fetchImpl: typeof fetch = fetch,
+  /** Set off within 60° of this direction (degrees from north). */
+  heading?: number,
 ): Promise<OsrmPath | null> {
-  const url = `${osrmBaseUrl(mode)}/${round5(fromCoord[1])},${round5(fromCoord[0])};${round5(toCoord[1])},${round5(toCoord[0])}?overview=full&geometries=geojson&steps=true`;
+  const bearings = heading === undefined ? '' : `&bearings=${heading},60;`;
+  const url = `${osrmBaseUrl(mode)}/${round5(fromCoord[1])},${round5(fromCoord[0])};${round5(toCoord[1])},${round5(toCoord[0])}?overview=full&geometries=geojson&steps=true${bearings}`;
   let data: OsrmResponse;
   try {
     const res = await fetchImpl(url, {

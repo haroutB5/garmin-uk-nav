@@ -43,6 +43,8 @@ class JourneyView extends WatchUi.View {
             }
         }
         _streets.open(legIndex, null);
+        // A fresh position while the plan is read: Start then finds GPS warm.
+        gps.refresh();
         syncWaypointForCurrentLeg();
         WatchUi.requestUpdate();
     }

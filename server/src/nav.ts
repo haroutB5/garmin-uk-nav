@@ -225,6 +225,15 @@ export interface RerouteResponse {
   p: number[];
 }
 
+/** A new route may be this much longer to spare him turning round. */
+const ONWARD_EXTRA_M = 120;
+
+/** Whole degrees 0..359, or undefined when absent or not a number. */
+export function parseHeading(raw: string | undefined): number | undefined {
+  const v = Number.parseFloat(raw ?? '');
+  return Number.isFinite(v) ? ((Math.round(v) % 360) + 360) % 360 : undefined;
+}
+
 export async function computeReroute(
   from: Coord,
   to: Coord,
@@ -233,8 +242,16 @@ export async function computeReroute(
   legIndex: number,
   fetchImpl: typeof fetch = fetch,
   walkPts = MAX_WALK_PTS,
+  heading?: number,
 ): Promise<{ res: RerouteResponse; poly: Coord[] } | null> {
-  const path = await routeOsrmPath(from, to, mode === 'cycle' ? 'cycle' : 'walk', toName, fetchImpl);
+  const m = mode === 'cycle' ? 'cycle' : 'walk';
+  // The shortest way from a wrong turn is often straight back. One that carries on
+  // the way he is walking is better when it is hardly longer: ask for both.
+  const [best, onward] = await Promise.all([
+    routeOsrmPath(from, to, m, toName, fetchImpl),
+    heading === undefined ? null : routeOsrmPath(from, to, m, toName, fetchImpl, heading).catch(() => null),
+  ]);
+  const path = onward && (!best || onward.dist <= Math.max(best.dist * 1.25, best.dist + ONWARD_EXTRA_M)) ? onward : best;
   if (!path || path.raw.length < 2) return null;
   const poly = douglasPeucker(path.raw, 4, STORED_WALK_PTS);
   const turns = withArrival(path.turns, poly[poly.length - 1], toName);

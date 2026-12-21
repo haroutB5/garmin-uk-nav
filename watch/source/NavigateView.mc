@@ -45,6 +45,10 @@ class NavigateView extends WatchUi.View {
     private var _perp as Float = 0.0f;
     private var _distToTurn as Float = -1.0f;
     private var _off as OffRoute = new OffRoute();
+    const STILL_MS = 2500;
+    private var _stillSince as Number = -1;
+    private var _facing as Boolean = false;     // the map is turned by the compass
+    private var _faceHdg as Float = 0.0f;
     private var _hadFix as Boolean = false;     // a live position at some point on this part
     private var _frameHdg as Float = 0.0f;
     private var _userHdg as Float = 0.0f;
@@ -798,6 +802,26 @@ class NavigateView extends WatchUi.View {
             }
             _userHdg = moving ? gpsHdg : _frameHdg;
         }
+        // Standing still, watch in view: turn the map the way he faces, so he can
+        // see which way to set off. Small wobbles of the compass are ignored.
+        if (_gps.speed > 0.8f) {
+            _stillSince = -1;
+        } else if (_gps.speed < 0.5f && _stillSince < 0) {
+            _stillSince = now;
+        }
+        if (_stillSince >= 0 && now - _stillSince >= STILL_MS) {
+            var face = _gps.compassDeg();
+            if (face != null) {
+                if (!_facing || NavLogic.absF(NavLogic.headingDelta(_faceHdg, face)) > 10.0f) {
+                    _faceHdg = face;
+                }
+                _facing = true;
+                _frameHdg = _faceHdg;
+                _userHdg = _faceHdg;
+            }
+        } else {
+            _facing = false;
+        }
 
         // Off route (NavLogic.OffRoute: jitter never gets here), or walking on
         // despite "Turn around": find the way from where he is. Until the answer is
@@ -1475,7 +1499,8 @@ class NavigateView extends WatchUi.View {
         _rerouteLeg = _pathVer;
         _lastRerouteMs = now;
         Perf.ev("req reroute");
-        ApiClient.reroute(_gps.lat, _gps.lon, end[0], end[1], _tripId, legIndex, mode, legTo(), _rerouteLean ? null : corridor.haveParam(), method(:onReroute));
+        ApiClient.reroute(_gps.lat, _gps.lon, end[0], end[1], _tripId, legIndex, mode, legTo(), _rerouteLean ? null : corridor.haveParam(),
+            (_gps.speed > NavLogic.TA_MOVING_MPS) ? _gps.headingDeg() : null, method(:onReroute));
         WatchUi.requestUpdate();
     }
 

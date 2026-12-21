@@ -1,3 +1,4 @@
+import Toybox.Activity;
 import Toybox.Attention;
 import Toybox.Lang;
 import Toybox.Math;
@@ -89,6 +90,21 @@ class GpsTracker {
             return;
         }
         _continuous = true;
+        // Let the watch choose how many satellite systems the street needs (SatIQ),
+        // else all of them: the default can be GPS alone, poor between buildings.
+        if ((Position has :hasConfigurationSupport) && (Position has :CONFIGURATION_SAT_IQ)) {
+            var modes = [Position.CONFIGURATION_SAT_IQ, Position.CONFIGURATION_GPS_GLONASS_GALILEO_BEIDOU_L1] as Array<Position.Configuration>;
+            for (var i = 0; i < modes.size(); i++) {
+                try {
+                    if (Position.hasConfigurationSupport(modes[i])) {
+                        Position.enableLocationEvents({ :acquisitionType => Position.LOCATION_CONTINUOUS, :configuration => modes[i] }, method(:onPosition));
+                        return;
+                    }
+                } catch (e) {
+                    // Not on this watch after all: the next one, or the default.
+                }
+            }
+        }
         Position.enableLocationEvents(Position.LOCATION_CONTINUOUS, method(:onPosition));
     }
 
@@ -129,6 +145,18 @@ class GpsTracker {
     // the trip was planned, which produced a bogus "Next: 3m".
     function hasGoodFix(nowMs as Number) as Boolean {
         return hasFix && accuracy >= Position.QUALITY_POOR && (nowMs - lastFixMs) < 15000;
+    }
+
+    // The way the watch points (degrees), from the compass; null when it has none.
+    // Only while standing still: moving, the arm swings and GPS knows better.
+    function compassDeg() as Float? {
+        var info = Activity.getActivityInfo();
+        var h = (info != null) ? info.currentHeading : null;
+        if (h == null) {
+            return null;
+        }
+        var d = (h * 180.0f / Math.PI).toFloat();
+        return (d < 0.0f) ? d + 360.0f : d;
     }
 
     function headingDeg() as Float {
