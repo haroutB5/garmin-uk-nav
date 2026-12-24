@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import sharp from 'sharp';
+import sharp, { type Sharp } from 'sharp';
 import { signMapTile } from './auth.js';
 import { BYTE_BUDGETS } from './budget.js';
 import { writeFileAtomic } from './fsutil.js';
@@ -378,7 +378,7 @@ export async function renderTripMapTile(
   const colorSteps = [Math.min(colors, 32), Math.min(colors, 24), 16, 12];
   let png: Buffer = Buffer.alloc(0);
 
-  const quantize = (pipeline: sharp.Sharp, cCount: number) =>
+  const quantize = (pipeline: Sharp, cCount: number) =>
     pipeline
       .clone()
       .png({ palette: true, colours: cCount, compressionLevel: 9, effort: 10, dither: 0 })

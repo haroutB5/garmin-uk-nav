@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM node:24-slim AS builder
+FROM node:24.24.0-slim AS builder
 WORKDIR /app
 
 RUN npm install -g pnpm@11.10.0
@@ -14,7 +14,7 @@ COPY public ./public
 
 RUN pnpm run build && pnpm prune --prod
 
-FROM node:24-slim AS runner
+FROM node:24.24.0-slim AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production

@@ -64,7 +64,7 @@ export async function routeOsrmPath(
   let data: OsrmResponse;
   try {
     const res = await fetchImpl(url, {
-      headers: { 'User-Agent': 'garmin-uk-nav/0.5.0 (https://github.com/haroutB5/garmin-uk-nav)' },
+      headers: { 'User-Agent': 'garmin-uk-nav/0.5.1 (https://github.com/haroutB5/garmin-uk-nav)' },
       signal: AbortSignal.timeout(8000),
     });
     if (isRetryableStatus(res.status)) throw new UpstreamError('OSRM');

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'uknav-shell-v13';
+const CACHE_NAME = 'uknav-shell-v14';
 const SHELL_ASSETS = ['/', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', (event) => {
